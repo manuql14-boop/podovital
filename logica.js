@@ -1,0 +1,70 @@
+// Lógica pura (sin pantalla), probada con `npm test`.
+
+// Riesgo de úlcera en pie diabético: sistema de estratificación IWGDF 2023
+// (International Working Group on the Diabetic Foot, guía de prevención, tabla 1).
+// La podóloga decide; esto solo ordena los datos que ella marca.
+export const FUENTE_IWGDF = 'IWGDF 2023, guía de prevención de úlceras (iwgdfguidelines.org)';
+export const RIESGOS = [
+  { nivel: 0, nombre: 'Muy bajo', control: 'una vez al año', meses: 12 },
+  { nivel: 1, nombre: 'Bajo', control: 'cada 6 a 12 meses', meses: 6 },
+  { nivel: 2, nombre: 'Moderado', control: 'cada 3 a 6 meses', meses: 3 },
+  { nivel: 3, nombre: 'Alto', control: 'cada 1 a 3 meses', meses: 1 },
+];
+export function riesgoIWGDF({ lops = false, eap = false, deformidad = false, ulceraPrevia = false, amputacion = false, erct = false } = {}) {
+  let nivel = 0;
+  if ((lops || eap) && (ulceraPrevia || amputacion || erct)) nivel = 3;
+  else if ((lops && eap) || (lops && deformidad) || (eap && deformidad)) nivel = 2;
+  else if (lops || eap) nivel = 1;
+  return RIESGOS[nivel];
+}
+
+// Dinero en céntimos para no perder decimales.
+export const cent = (soles) => Math.round(Number(String(soles ?? '').replace(',', '.')) * 100) || 0;
+export const soles = (c) => 'S/ ' + (c / 100).toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+export function saldo(cargos, pagos) {
+  const debe = cargos.reduce((s, c) => s + (c.monto || 0), 0);
+  const pagado = pagos.reduce((s, p) => s + (p.monto || 0), 0);
+  return debe - pagado; // positivo: el paciente debe
+}
+
+// Fechas locales en formato AAAA-MM-DD
+export function hoy(d = new Date()) {
+  const z = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
+}
+export function sumarDias(fecha, dias) {
+  const [a, m, d] = fecha.split('-').map(Number);
+  return hoy(new Date(a, m - 1, d + dias));
+}
+export function sumarMeses(fecha, meses) {
+  const [a, m, d] = fecha.split('-').map(Number);
+  const r = new Date(a, m - 1 + meses, 1);
+  const ultimo = new Date(r.getFullYear(), r.getMonth() + 1, 0).getDate();
+  r.setDate(Math.min(d, ultimo));
+  return hoy(r);
+}
+export function edad(nacimiento, ref = new Date()) {
+  if (!nacimiento) return null;
+  const [a, m, d] = nacimiento.split('-').map(Number);
+  let e = ref.getFullYear() - a;
+  if (ref.getMonth() + 1 < m || (ref.getMonth() + 1 === m && ref.getDate() < d)) e--;
+  return e;
+}
+
+// Celular peruano a enlace de WhatsApp (lo envía una persona, nunca la app sola)
+export function enlaceWhatsApp(celular, texto) {
+  let n = String(celular || '').replace(/\D/g, '');
+  if (n.length === 9 && n.startsWith('9')) n = '51' + n;
+  if (n.length < 11) return null;
+  return `https://wa.me/${n}?text=${encodeURIComponent(texto)}`;
+}
+
+// Paquete de sesiones: cuántas quedan y fecha sugerida de la siguiente
+export function estadoPaquete(paq, sesionesHechas) {
+  const usadas = sesionesHechas.length;
+  const quedan = Math.max(0, paq.sesiones - usadas);
+  const ultima = sesionesHechas.map((s) => s.fecha).sort().at(-1) || paq.inicio;
+  const siguiente = quedan > 0 && paq.intervaloDias ? sumarDias(ultima, usadas ? paq.intervaloDias : 0) : null;
+  return { usadas, quedan, terminado: quedan === 0, siguiente };
+}

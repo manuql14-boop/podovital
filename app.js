@@ -1,0 +1,980 @@
+import * as db from './db.js';
+import { riesgoIWGDF, FUENTE_IWGDF, RIESGOS, cent, soles, saldo, hoy, sumarDias, sumarMeses, edad, enlaceWhatsApp, estadoPaquete } from './logica.js';
+import { HALLAZGOS, hallazgo, dibujar, puntoDelToque } from './podograma.js';
+
+// ---------- utilidades de pantalla ----------
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const principal = $('#principal');
+const DIAS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+const aFecha = (f) => { const [a, m, d] = f.split('-').map(Number); return new Date(a, m - 1, d); };
+const fechaLarga = (f) => { const d = aFecha(f); return `${DIAS[d.getDay()]} ${d.getDate()} de ${MESES[d.getMonth()]}`; };
+const fechaCorta = (f) => { if (!f) return ''; const d = aFecha(f.slice(0, 10)); return `${d.getDate()} ${MESES[d.getMonth()].slice(0, 3)} ${d.getFullYear()}`; };
+const MEDIOS = ['Efectivo', 'Yape', 'Plin', 'Transferencia', 'Tarjeta'];
+const ESTADOS = { pendiente: 'Pendiente', confirmada: 'Confirmada', atendida: 'Atendida', falta: 'No asistió', cancelada: 'Cancelada' };
+
+function aviso(texto) {
+  const t = $('#aviso');
+  t.textContent = texto; t.hidden = false;
+  clearTimeout(aviso.t); aviso.t = setTimeout(() => (t.hidden = true), 2600);
+}
+
+// Hoja que sube desde abajo con un formulario. Devuelve los datos o null.
+function hoja(titulo, cuerpo, { boton = 'Guardar', alAbrir, peligro } = {}) {
+  return new Promise((ok) => {
+    const fondo = document.createElement('div');
+    fondo.className = 'fondo-hoja';
+    fondo.innerHTML = `<form class="hoja" novalidate>
+      <header><h2>${esc(titulo)}</h2><button type="button" class="x" aria-label="Cerrar">×</button></header>
+      <div class="cuerpo">${cuerpo}</div>
+      ${boton ? `<footer><button class="btn ${peligro ? 'peligro' : 'primario'} ancho">${esc(boton)}</button></footer>` : ''}
+    </form>`;
+    document.body.append(fondo);
+    document.body.classList.add('sin-scroll');
+    const form = $('form', fondo);
+    const cerrar = (v) => { fondo.remove(); document.body.classList.remove('sin-scroll'); ok(v); };
+    $('.x', fondo).onclick = () => cerrar(null);
+    fondo.addEventListener('click', (e) => { if (e.target === fondo) cerrar(null); });
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const falta = $$('[required]', form).find((c) => !c.closest('[hidden]') && !c.value.trim());
+      if (falta) { falta.focus(); aviso('Completa: ' + (falta.dataset.nombre || falta.name)); return; }
+      cerrar(leer(form));
+    };
+    form.cerrar = cerrar;
+    alAbrir?.(form);
+    setTimeout(() => $('input:not([type=hidden]),select,textarea', form)?.focus({ preventScroll: true }), 250);
+  });
+}
+function leer(form) {
+  const d = {};
+  for (const c of form.elements) {
+    if (!c.name) continue;
+    if (c.type === 'checkbox') { if ('grupo' in c.dataset) { (d[c.name] ||= []); if (c.checked) d[c.name].push(c.value); } else d[c.name] = c.checked; }
+    else if (c.type === 'radio') { if (c.checked) d[c.name] = c.value; }
+    else d[c.name] = c.value.trim();
+  }
+  return d;
+}
+const campo = (etq, html) => `<label class="campo"><span>${etq}</span>${html}</label>`;
+const entrada = (name, etq, v = '', extra = '') => campo(etq, `<input name="${name}" value="${esc(v)}" data-nombre="${esc(etq)}" ${extra}>`);
+const texto = (name, etq, v = '', extra = '') => campo(etq, `<textarea name="${name}" rows="3" ${extra}>${esc(v)}</textarea>`);
+const opciones = (lista, v) => lista.map((o) => { const [val, nom] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(val)}" ${val === v ? 'selected' : ''}>${esc(nom)}</option>`; }).join('');
+const chips = (name, lista, sel = []) => `<div class="chips">${lista.map((o) => `<label class="chip"><input type="checkbox" name="${name}" data-grupo value="${esc(o)}" ${sel.includes(o) ? 'checked' : ''}><span>${esc(o)}</span></label>`).join('')}</div>`;
+const marca = (name, etq, v) => `<label class="interruptor"><input type="checkbox" name="${name}" ${v ? 'checked' : ''}><span>${etq}</span></label>`;
+
+// ---------- datos iniciales ----------
+const SERVICIOS_INICIALES = [
+  { nombre: 'Podología clínica (quiropodia)', duracion: 45, sesiones: 0 },
+  { nombre: 'Uña encarnada (onicocriptosis)', duracion: 45, sesiones: 0 },
+  { nombre: 'Estudio de la pisada (biomecánica)', duracion: 60, sesiones: 0 },
+  { nombre: 'Plantillas personalizadas', duracion: 30, sesiones: 0 },
+  { nombre: 'Pie diabético: control', duracion: 45, sesiones: 0 },
+  { nombre: 'Onicomicosis (paquete)', duracion: 30, sesiones: 6, intervaloDias: 15 },
+  { nombre: 'Verruga plantar (paquete)', duracion: 30, sesiones: 4, intervaloDias: 7 },
+  { nombre: 'Ortonixia (paquete)', duracion: 30, sesiones: 3, intervaloDias: 30 },
+];
+let servicios = [];
+async function cargarServicios() {
+  servicios = (await db.todos('servicios')).filter((s) => !s.oculto).sort((a, b) => a.orden - b.orden);
+  if (!servicios.length && !(await db.ajuste('sembrado'))) {
+    let orden = 0;
+    for (const s of SERVICIOS_INICIALES) await db.guardar('servicios', { ...s, precio: 0, orden: orden++ });
+    await db.ajuste('sembrado', true);
+    return cargarServicios();
+  }
+}
+const servicio = (id) => servicios.find((s) => s.id === id);
+const nombreServicio = (id) => servicio(id)?.nombre || '';
+const opcionesServicio = (v, soloPaquetes) => opciones([['', '— Elegir —'], ...servicios.filter((s) => soloPaquetes == null || !!s.sesiones === soloPaquetes).map((s) => [s.id, s.nombre + (s.precio ? ' · ' + soles(s.precio) : '')])], v);
+const centro = async () => ({ nombre: 'PodoVital', especialista: '', colegiatura: '', direccion: 'Av. Luzuriaga 571, 2do Piso', telefono: '963 081 988', ...(await db.ajuste('centro')) });
+
+async function pedirPersistencia() {
+  if (navigator.storage?.persist && !(await navigator.storage.persisted())) await navigator.storage.persist();
+}
+
+// ---------- pacientes ----------
+async function pacientesOrdenados() { return (await db.todos('pacientes')).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')); }
+const iniciales = (n) => n.split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]).join('').toUpperCase();
+function alertas(p) {
+  const a = p.antecedentes || {};
+  const l = [];
+  if (a.diabetes) l.push(['rojo', 'Diabetes' + (a.tipoDiabetes ? ' ' + a.tipoDiabetes : '')]);
+  if (a.anticoagulantes) l.push(['rojo', 'Anticoagulado']);
+  if (a.alergias) l.push(['ambar', 'Alergias: ' + a.alergias]);
+  if (a.circulacion) l.push(['ambar', 'Problema circulatorio']);
+  if (a.hta) l.push(['gris', 'Hipertensión']);
+  return l.map(([c, t]) => `<span class="alerta ${c}">${esc(t)}</span>`).join('');
+}
+
+async function formPaciente(p = {}) {
+  const a = p.antecedentes || {};
+  const d = await hoja(p.id ? 'Datos del paciente' : 'Nuevo paciente', `
+    ${entrada('nombre', 'Nombres y apellidos', p.nombre, 'required autocomplete="off"')}
+    <div class="fila2">${entrada('celular', 'Celular', p.celular, 'inputmode="tel"')}${entrada('dni', 'DNI', p.dni, 'inputmode="numeric"')}</div>
+    <div class="fila2">${entrada('nacimiento', 'Nacimiento', p.nacimiento, 'type="date"')}
+      ${campo('Sexo', `<select name="sexo">${opciones([['', '—'], ['F', 'Femenino'], ['M', 'Masculino']], p.sexo)}</select>`)}</div>
+    ${entrada('direccion', 'Dirección', p.direccion)}
+    <div class="fila2">${entrada('ocupacion', 'Ocupación', p.ocupacion)}${entrada('calzado', 'Calzado habitual', p.calzado)}</div>
+    ${entrada('deporte', 'Actividad física', p.deporte)}
+    <h3>Antecedentes</h3>
+    ${marca('diabetes', 'Diabetes', a.diabetes)}
+    ${campo('Tipo y tiempo de diabetes', `<input name="tipoDiabetes" value="${esc(a.tipoDiabetes)}" placeholder="Ej.: tipo 2, 8 años">`)}
+    ${marca('hta', 'Hipertensión', a.hta)}
+    ${marca('anticoagulantes', 'Toma anticoagulantes', a.anticoagulantes)}
+    ${marca('circulacion', 'Problema circulatorio / várices', a.circulacion)}
+    ${entrada('alergias', 'Alergias', a.alergias, 'placeholder="Ninguna conocida"')}
+    ${texto('medicacion', 'Medicación actual', a.medicacion)}
+    ${texto('otros', 'Otros antecedentes (cirugías, enfermedades)', a.otros)}
+    ${texto('nota', 'Nota interna (no clínica)', p.nota)}
+  `);
+  if (!d) return null;
+  const { diabetes, tipoDiabetes, hta, anticoagulantes, circulacion, alergias, medicacion, otros, ...datos } = d;
+  Object.assign(p, datos, { antecedentes: { diabetes, tipoDiabetes, hta, anticoagulantes, circulacion, alergias, medicacion, otros }, provisional: false });
+  await db.guardar('pacientes', p);
+  pedirPersistencia();
+  aviso('Paciente guardado');
+  return p;
+}
+
+// ---------- vistas ----------
+const vistas = {};
+
+vistas.inicio = async () => {
+  const f = hoy();
+  const [citas, pacientes, pagos, cargos, atenciones, paquetes, c] = await Promise.all([db.todos('citas'), db.todos('pacientes'), db.todos('pagos'), db.todos('cargos'), db.todos('atenciones'), db.todos('paquetes'), centro()]);
+  const porId = Object.fromEntries(pacientes.map((p) => [p.id, p]));
+  const deHoy = citas.filter((x) => x.fecha === f && x.estado !== 'cancelada').sort((a, b) => a.hora.localeCompare(b.hora));
+  const cobrado = pagos.filter((p) => p.fecha === f).reduce((s, p) => s + p.monto, 0);
+  const porCobrar = cargos.reduce((s, x) => s + x.monto, 0) - pagos.reduce((s, x) => s + x.monto, 0);
+  const manana = sumarDias(f, 1);
+  const porAvisar = citas.filter((x) => x.fecha === manana && !x.avisado && ['pendiente', 'confirmada'].includes(x.estado));
+  const conCitaFutura = new Set(citas.filter((x) => x.fecha >= f && ['pendiente', 'confirmada'].includes(x.estado)).map((x) => x.pacienteId));
+  // Controles por agendar: próximo control anotado o siguiente sesión de paquete, sin cita futura
+  const controles = [];
+  const ultimaPorPaciente = {};
+  for (const a of atenciones) if (!ultimaPorPaciente[a.pacienteId] || a.fecha > ultimaPorPaciente[a.pacienteId].fecha) ultimaPorPaciente[a.pacienteId] = a;
+  for (const a of Object.values(ultimaPorPaciente)) if (a.proximoControl && a.proximoControl <= sumarDias(f, 14) && !conCitaFutura.has(a.pacienteId)) controles.push({ p: porId[a.pacienteId], fecha: a.proximoControl, que: 'Control' });
+  for (const q of paquetes.filter((q) => q.estado !== 'terminado')) {
+    const e = estadoPaquete(q, atenciones.filter((a) => a.paqueteId === q.id));
+    if (e.siguiente && e.siguiente <= sumarDias(f, 14) && !conCitaFutura.has(q.pacienteId) && !controles.some((x) => x.p?.id === q.pacienteId)) controles.push({ p: porId[q.pacienteId], fecha: e.siguiente, que: `${q.nombre}: sesión ${e.usadas + 1} de ${q.sesiones}` });
+  }
+  const ultimaCopia = await db.ajuste('ultimaCopia');
+  const diasCopia = ultimaCopia ? Math.floor((Date.now() - new Date(ultimaCopia)) / 864e5) : null;
+  const sinPrecio = servicios.filter((s) => !s.precio).length;
+  const h = new Date().getHours();
+  return `
+    <section class="saludo"><p>${h < 12 ? 'Buenos días' : h < 19 ? 'Buenas tardes' : 'Buenas noches'}${c.especialista ? ', ' + esc(c.especialista.split(' ')[0]) : ''}</p><h1>${fechaLarga(f)}</h1></section>
+    ${pacientes.length && (diasCopia === null || diasCopia >= 7) ? `<a class="banda alerta-banda" href="#/copia">⚠ ${diasCopia === null ? 'Aún no has guardado una copia de seguridad' : `Tu última copia es de hace ${diasCopia} días`}. Guárdala ahora: si pierdes el celular, se pierden los datos.</a>` : ''}
+    ${sinPrecio ? `<a class="banda" href="#/servicios">Pon el precio de tus ${sinPrecio} servicios para que la caja calcule solo.</a>` : ''}
+    <div class="tarjetas">
+      <div class="tarjeta"><small>Citas de hoy</small><b>${deHoy.filter((x) => x.estado === 'atendida').length}/${deHoy.length}</b><span>atendidas</span></div>
+      <div class="tarjeta"><small>Cobrado hoy</small><b>${soles(cobrado)}</b><span><a href="#/caja">ver caja</a></span></div>
+      <div class="tarjeta ${porCobrar > 0 ? 'naranja' : ''}"><small>Por cobrar</small><b>${soles(Math.max(0, porCobrar))}</b><span><a href="#/caja?deudas">ver deudas</a></span></div>
+    </div>
+    <section class="bloque"><header><h2>Agenda de hoy</h2><a href="#/agenda">Ver agenda</a></header>
+      ${deHoy.length ? deHoy.map((x) => tarjetaCita(x, porId[x.pacienteId])).join('') : '<p class="vacio">No hay citas para hoy.</p>'}
+    </section>
+    ${porAvisar.length ? `<section class="bloque"><header><h2>Recordar citas de mañana</h2></header>
+      ${porAvisar.map((x) => `<div class="linea"><div><b>${esc(porId[x.pacienteId]?.nombre)}</b><small>${x.hora} · ${esc(nombreServicio(x.servicioId) || x.motivo)}</small></div><button class="btn wa" data-avisar="${x.id}">WhatsApp</button></div>`).join('')}</section>` : ''}
+    ${controles.length ? `<section class="bloque"><header><h2>Controles por agendar</h2></header>
+      ${controles.filter((x) => x.p).sort((a, b) => a.fecha.localeCompare(b.fecha)).map((x) => `<a class="linea" href="#/paciente/${x.p.id}"><div><b>${esc(x.p.nombre)}</b><small>${esc(x.que)} · ${x.fecha < f ? 'vencido el ' : ''}${fechaCorta(x.fecha)}</small></div><span class="flecha">›</span></a>`).join('')}</section>` : ''}
+    ${!pacientes.length ? `<section class="bloque bienvenida"><h2>Bienvenida a PodoVital</h2><p>Empieza registrando a tu primer paciente o agendando una cita. Todo se guarda en este celular.</p><a class="btn primario" href="#/pacientes?nuevo">Registrar paciente</a></section>` : ''}
+  `;
+};
+vistas.inicio.despues = () => {
+  $$('[data-avisar]').forEach((b) => (b.onclick = () => recordar(b.dataset.avisar)));
+  enlazarCitas();
+};
+
+function tarjetaCita(x, p) {
+  return `<button class="cita estado-${x.estado}" data-cita="${x.id}">
+    <span class="hora">${x.hora}</span>
+    <span class="info"><b>${esc(p?.nombre || '¿?')}${p?.provisional ? ' <em class="nuevo">Nuevo</em>' : ''}</b><small>${esc(nombreServicio(x.servicioId) || x.motivo || 'Consulta')}</small></span>
+    <span class="estado">${ESTADOS[x.estado]}</span></button>`;
+}
+
+async function recordar(citaId) {
+  const x = await db.uno('citas', citaId);
+  const p = await db.uno('pacientes', x.pacienteId);
+  const c = await centro();
+  const msg = `Hola ${p.nombre.split(' ')[0]}, le recordamos su cita en ${c.nombre} el ${fechaLarga(x.fecha)} a las ${x.hora} (${c.direccion}). Por favor confirme su asistencia. ¡Gracias!`;
+  const url = enlaceWhatsApp(p.celular, msg);
+  if (!url) return aviso('El paciente no tiene un celular válido');
+  window.open(url, '_blank');
+  x.avisado = new Date().toISOString();
+  await db.guardar('citas', x);
+  setTimeout(irA, 400);
+}
+
+// ---------- agenda ----------
+let diaAgenda = hoy();
+vistas.agenda = async () => {
+  const [citas, pacientes] = await Promise.all([db.todos('citas'), db.todos('pacientes')]);
+  const porId = Object.fromEntries(pacientes.map((p) => [p.id, p]));
+  const d = aFecha(diaAgenda);
+  const lunes = sumarDias(diaAgenda, -((d.getDay() + 6) % 7));
+  const semana = Array.from({ length: 7 }, (_, i) => sumarDias(lunes, i));
+  const delDia = citas.filter((x) => x.fecha === diaAgenda).sort((a, b) => a.hora.localeCompare(b.hora));
+  return `
+    <header class="cabeza-agenda">
+      <button class="icono" data-mover="-7" aria-label="Semana anterior">‹</button>
+      <label class="mes">${MESES[d.getMonth()]} ${d.getFullYear()}<input type="date" id="elegirDia" value="${diaAgenda}"></label>
+      <button class="icono" data-mover="7" aria-label="Semana siguiente">›</button>
+    </header>
+    <div class="semana">${semana.map((f) => {
+      const n = citas.filter((x) => x.fecha === f && x.estado !== 'cancelada').length;
+      return `<button class="dia ${f === diaAgenda ? 'activo' : ''} ${f === hoy() ? 'hoy' : ''}" data-dia="${f}"><small>${DIAS[aFecha(f).getDay()].slice(0, 3)}</small><b>${aFecha(f).getDate()}</b><i>${n ? '•'.repeat(Math.min(n, 4)) : ''}</i></button>`;
+    }).join('')}</div>
+    <h2 class="titulo-dia">${fechaLarga(diaAgenda)}${diaAgenda === hoy() ? ' · hoy' : ''}</h2>
+    ${delDia.length ? delDia.map((x) => tarjetaCita(x, porId[x.pacienteId])).join('') : '<p class="vacio">Sin citas este día.</p>'}
+    <button class="fab" id="nuevaCita" aria-label="Nueva cita">+</button>`;
+};
+vistas.agenda.despues = () => {
+  $$('[data-mover]').forEach((b) => (b.onclick = () => { diaAgenda = sumarDias(diaAgenda, +b.dataset.mover); irA(); }));
+  $$('[data-dia]').forEach((b) => (b.onclick = () => { diaAgenda = b.dataset.dia; irA(); }));
+  $('#elegirDia').onchange = (e) => { if (e.target.value) { diaAgenda = e.target.value; irA(); } };
+  $('#nuevaCita').onclick = () => formCita({ fecha: diaAgenda });
+  enlazarCitas();
+};
+
+function enlazarCitas() { $$('[data-cita]').forEach((b) => (b.onclick = () => accionesCita(b.dataset.cita))); }
+
+async function formCita(x = {}) {
+  const pacientes = await pacientesOrdenados();
+  const fijo = x.pacienteId ? pacientes.find((p) => p.id === x.pacienteId) : null;
+  const d = await hoja(x.id ? 'Cambiar cita' : 'Nueva cita', `
+    ${fijo ? `<p class="paciente-fijo">${esc(fijo.nombre)}</p>` : `
+    <div id="buscarPac">${campo('Paciente', `<input name="paciente" list="listaPac" autocomplete="off" placeholder="Escribe el nombre" data-nombre="Paciente">`)}
+      <datalist id="listaPac">${pacientes.map((p) => `<option value="${esc(p.nombre)}${p.celular ? ' · ' + esc(p.celular) : ''}">`).join('')}</datalist>
+      <button type="button" class="enlace" id="esNuevo">Es un paciente nuevo: solo nombre y celular</button></div>
+    <div id="pacNuevo" hidden>${entrada('nuevoNombre', 'Nombre del paciente nuevo')}${entrada('nuevoCelular', 'Celular', '', 'inputmode="tel"')}
+      <button type="button" class="enlace" id="yaExiste">Buscar un paciente registrado</button></div>`}
+    <div class="fila2">${entrada('fecha', 'Fecha', x.fecha || hoy(), 'type="date" required')}${entrada('hora', 'Hora', x.hora || '', 'type="time" required step="300"')}</div>
+    ${campo('Servicio', `<select name="servicioId">${opcionesServicio(x.servicioId)}</select>`)}
+    <div class="fila2">${entrada('duracion', 'Duración (min)', x.duracion || '', 'inputmode="numeric"')}${entrada('motivo', 'Motivo / nota', x.motivo)}</div>
+  `, {
+    alAbrir: (f) => {
+      const sel = f.elements.servicioId;
+      sel.onchange = () => { const s = servicio(sel.value); if (s && !f.elements.duracion.value) f.elements.duracion.value = s.duracion || ''; };
+      if (!fijo) {
+        $('#esNuevo', f).onclick = () => { $('#buscarPac', f).hidden = true; $('#pacNuevo', f).hidden = false; f.elements.nuevoNombre.focus(); };
+        $('#yaExiste', f).onclick = () => { $('#buscarPac', f).hidden = false; $('#pacNuevo', f).hidden = true; };
+      }
+    },
+  });
+  if (!d) return;
+  let pacienteId = x.pacienteId;
+  if (!fijo) {
+    if (d.nuevoNombre) {
+      pacienteId = (await db.guardar('pacientes', { nombre: d.nuevoNombre, celular: d.nuevoCelular, provisional: true, antecedentes: {} })).id;
+    } else {
+      const elegido = pacientes.find((p) => `${p.nombre}${p.celular ? ' · ' + p.celular : ''}` === d.paciente) || pacientes.find((p) => p.nombre.toLowerCase() === d.paciente.toLowerCase());
+      if (!elegido) { aviso('Elige un paciente de la lista o marca «paciente nuevo»'); return formCita({ ...x, ...d }); }
+      pacienteId = elegido.id;
+    }
+  }
+  const cita = { ...x, pacienteId, fecha: d.fecha, hora: d.hora, servicioId: d.servicioId, duracion: +d.duracion || servicio(d.servicioId)?.duracion || 30, motivo: d.motivo, estado: x.estado || 'pendiente' };
+  if (x.id && (x.fecha !== d.fecha || x.hora !== d.hora)) cita.avisado = null;
+  const choque = (await db.citasDe(cita.fecha)).find((o) => o.id !== cita.id && o.estado !== 'cancelada' && seCruzan(o, cita));
+  if (choque && !confirm(`A esa hora ya hay otra cita (${choque.hora}). ¿Guardar igual?`)) return;
+  await db.guardar('citas', cita);
+  pedirPersistencia();
+  diaAgenda = cita.fecha;
+  aviso('Cita guardada');
+  location.hash === '#/agenda' ? irA() : (location.hash = '#/agenda');
+}
+const minutos = (h) => { const [a, b] = h.split(':').map(Number); return a * 60 + b; };
+const seCruzan = (a, b) => minutos(a.hora) < minutos(b.hora) + (b.duracion || 30) && minutos(b.hora) < minutos(a.hora) + (a.duracion || 30);
+
+async function accionesCita(id) {
+  const x = await db.uno('citas', id);
+  const p = await db.uno('pacientes', x.pacienteId);
+  const abierta = ['pendiente', 'confirmada'].includes(x.estado);
+  const d = await hoja(p.nombre, `
+    <p class="detalle-cita">${fechaLarga(x.fecha)} · ${x.hora} · ${x.duracion} min<br>${esc(nombreServicio(x.servicioId) || x.motivo || 'Consulta')}<br><span class="estado-texto">${ESTADOS[x.estado]}${x.avisado ? ' · recordatorio enviado' : ''}</span></p>
+    <div class="acciones">
+      ${abierta ? '<button class="btn primario" value="atender">Atender ahora</button>' : ''}
+      ${x.estado === 'pendiente' ? '<button class="btn" value="confirmada">Confirmó</button>' : ''}
+      ${abierta ? '<button class="btn wa" value="whatsapp">Recordar por WhatsApp</button>' : ''}
+      <button class="btn" value="ficha">Ver ficha</button>
+      ${abierta ? '<button class="btn" value="cambiar">Cambiar fecha u hora</button>' : ''}
+      ${abierta ? '<button class="btn" value="falta">No asistió</button><button class="btn peligro-texto" value="cancelada">Cancelar cita</button>' : ''}
+      ${!abierta ? '<button class="btn" value="pendiente">Volver a pendiente</button>' : ''}
+    </div>`, {
+    boton: null,
+    alAbrir: (f) => $$('.acciones button', f).forEach((b) => (b.onclick = (e) => { e.preventDefault(); f.cerrar(b.value); })),
+  });
+  if (!d) return;
+  if (d === 'atender') return formAtencion(p, { cita: x });
+  if (d === 'whatsapp') return recordar(x.id);
+  if (d === 'ficha') return (location.hash = '#/paciente/' + p.id);
+  if (d === 'cambiar') return formCita(x);
+  x.estado = d;
+  await db.guardar('citas', x);
+  irA();
+}
+
+// ---------- lista de pacientes ----------
+vistas.pacientes = async (q) => {
+  const [pacientes, citas] = await Promise.all([pacientesOrdenados(), db.todos('citas')]);
+  const f = hoy();
+  const proxima = {};
+  for (const c of citas) if (c.fecha >= f && ['pendiente', 'confirmada'].includes(c.estado) && (!proxima[c.pacienteId] || c.fecha < proxima[c.pacienteId])) proxima[c.pacienteId] = c.fecha;
+  setTimeout(() => q === 'nuevo' && nuevoPaciente(), 50);
+  return `
+    <div class="buscador"><input id="buscar" type="search" placeholder="Buscar por nombre, DNI o celular" autocomplete="off"></div>
+    <p class="cuenta">${pacientes.length} paciente${pacientes.length === 1 ? '' : 's'}</p>
+    <div id="listaPacientes">${pacientes.map((p) => `
+      <a class="linea paciente" href="#/paciente/${p.id}" data-buscar="${esc((p.nombre + ' ' + (p.dni || '') + ' ' + (p.celular || '')).toLowerCase())}">
+        <span class="avatar">${esc(iniciales(p.nombre))}</span>
+        <div><b>${esc(p.nombre)}${p.provisional ? ' <em class="nuevo">Por registrar</em>' : ''}</b>
+        <small>${p.celular ? esc(p.celular) : 'Sin celular'}${proxima[p.id] ? ' · cita ' + fechaCorta(proxima[p.id]) : ''}</small>
+        <span class="mini-alertas">${alertas(p)}</span></div><span class="flecha">›</span></a>`).join('') || '<p class="vacio">Aún no hay pacientes.</p>'}</div>
+    <button class="fab" id="nuevoPac" aria-label="Nuevo paciente">+</button>`;
+};
+vistas.pacientes.despues = () => {
+  $('#buscar').oninput = (e) => {
+    const t = e.target.value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    $$('#listaPacientes .paciente').forEach((a) => (a.hidden = !a.dataset.buscar.normalize('NFD').replace(/[\u0300-\u036f]/g, '').includes(t)));
+  };
+  $('#nuevoPac').onclick = nuevoPaciente;
+};
+async function nuevoPaciente() { const p = await formPaciente(); if (p) location.hash = '#/paciente/' + p.id; }
+
+// ---------- ficha del paciente ----------
+const PESTANAS = [['resumen', 'Resumen'], ['evaluacion', 'Evaluación'], ['atenciones', 'Atenciones'], ['fotos', 'Fotos'], ['cuenta', 'Pagos'], ['documentos', 'Documentos']];
+vistas.paciente = async (arg) => {
+  const [id, pest = 'resumen'] = arg.split('/');
+  const p = await db.uno('pacientes', id);
+  if (!p) return '<p class="vacio">Paciente no encontrado.</p>';
+  const e = edad(p.nacimiento);
+  const contenido = await PEST[pest](p);
+  return `
+    <section class="cabeza-paciente">
+      <a href="#/pacientes" class="volver">‹ Pacientes</a>
+      <div class="ident"><span class="avatar grande">${esc(iniciales(p.nombre))}</span>
+        <div><h1>${esc(p.nombre)}</h1><small>${[e != null ? e + ' años' : '', p.dni ? 'DNI ' + esc(p.dni) : '', p.celular ? esc(p.celular) : ''].filter(Boolean).join(' · ')}</small></div></div>
+      <div class="mini-alertas">${alertas(p)}</div>
+      ${p.provisional ? `<button class="btn primario ancho" id="completar">Completar registro</button>` : ''}
+    </section>
+    <nav class="pestanas">${PESTANAS.map(([k, n]) => `<a href="#/paciente/${id}/${k}" class="${k === pest ? 'activa' : ''}">${n}</a>`).join('')}</nav>
+    <div class="contenido-pest" data-paciente="${id}">${contenido}</div>`;
+};
+vistas.paciente.despues = async (arg) => {
+  const [id, pest = 'resumen'] = arg.split('/');
+  const p = await db.uno('pacientes', id);
+  if (!p) return;
+  $('#completar')?.addEventListener('click', async () => { if (await formPaciente(p)) irA(); });
+  $('.pestanas .activa')?.scrollIntoView({ inline: 'center', block: 'nearest' });
+  PEST[pest].despues?.(p);
+};
+
+const PEST = {};
+PEST.resumen = async (p) => {
+  const [citas, paquetes, atenciones, cargos, pagos, evals] = await Promise.all(['citas', 'paquetes', 'atenciones', 'cargos', 'pagos', 'evaluaciones'].map((t) => db.dePaciente(t, p.id)));
+  const f = hoy();
+  const prox = citas.filter((c) => c.fecha >= f && ['pendiente', 'confirmada'].includes(c.estado)).sort((a, b) => (a.fecha + a.hora).localeCompare(b.fecha + b.hora))[0];
+  const ultima = atenciones.sort((a, b) => b.fecha.localeCompare(a.fecha))[0];
+  const ultEval = evals.sort((a, b) => b.fecha.localeCompare(a.fecha))[0];
+  const s = saldo(cargos, pagos);
+  const a = p.antecedentes || {};
+  return `
+    <div class="acciones-rapidas">
+      <button class="btn primario" id="atender">Nueva atención</button>
+      <button class="btn" id="agendar">Agendar cita</button>
+      ${p.celular ? `<a class="btn wa" href="${enlaceWhatsApp(p.celular, 'Hola ' + p.nombre.split(' ')[0] + ', le escribimos de PodoVital.') || '#'}" target="_blank" rel="noopener">WhatsApp</a>` : ''}
+    </div>
+    <div class="tarjetas">
+      <div class="tarjeta"><small>Próxima cita</small><b class="peq">${prox ? fechaCorta(prox.fecha) + ' ' + prox.hora : '—'}</b></div>
+      <div class="tarjeta ${s > 0 ? 'naranja' : ''}"><small>${s >= 0 ? 'Debe' : 'A favor'}</small><b class="peq">${soles(Math.abs(s))}</b></div>
+      <div class="tarjeta"><small>Riesgo pie</small><b class="peq">${ultEval?.riesgo != null ? RIESGOS[ultEval.riesgo].nombre : '—'}</b></div>
+    </div>
+    ${paquetes.filter((q) => q.estado !== 'terminado').map((q) => {
+      const e = estadoPaquete(q, atenciones.filter((x) => x.paqueteId === q.id));
+      return `<div class="paquete"><div><b>${esc(q.nombre)}</b><small>Sesión ${e.usadas} de ${q.sesiones}${e.siguiente ? ' · siguiente: ' + fechaCorta(e.siguiente) : ''}</small></div>
+        <div class="barra"><i style="width:${(e.usadas / q.sesiones) * 100}%"></i></div></div>`;
+    }).join('')}
+    <section class="bloque"><header><h2>Datos</h2><button class="enlace" id="editar">Editar</button></header>
+      <dl class="datos">
+        ${[['Nacimiento', p.nacimiento && fechaCorta(p.nacimiento)], ['Dirección', p.direccion], ['Ocupación', p.ocupacion], ['Calzado', p.calzado], ['Actividad física', p.deporte], ['Medicación', a.medicacion], ['Otros antecedentes', a.otros], ['Nota interna', p.nota]].filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('') || '<dd class="vacio">Sin datos adicionales.</dd>'}
+      </dl></section>
+    ${ultima ? `<section class="bloque"><header><h2>Última atención</h2><a href="#/paciente/${p.id}/atenciones">Ver todas</a></header>${tarjetaAtencion(ultima)}</section>` : ''}
+    <button class="btn ancho" id="imprimir">Imprimir o guardar la historia en PDF</button>`;
+};
+PEST.resumen.despues = (p) => {
+  $('#atender').onclick = () => formAtencion(p);
+  $('#agendar').onclick = () => formCita({ pacienteId: p.id, fecha: hoy() });
+  $('#editar').onclick = async () => { if (await formPaciente(p)) irA(); };
+  $('#imprimir').onclick = () => imprimirHistoria(p);
+};
+
+// ----- evaluación podológica -----
+const UNAS = ['Normal', 'Onicomicosis', 'Onicocriptosis', 'Onicogrifosis', 'Engrosada', 'Onicólisis', 'Hematoma'];
+const PIEL = ['Normal', 'Seca / xerosis', 'Hiperqueratosis', 'Helomas', 'Fisuras', 'Maceración interdigital', 'Tiña', 'Verrugas'];
+const DEFORM = ['Hallux valgus', 'Dedos en garra', 'Dedos en martillo', 'Juanete de sastre', 'Prominencias óseas', 'Pie de Charcot'];
+const PULSOS = [['', '—'], ['presente', 'Presente'], ['disminuido', 'Disminuido'], ['ausente', 'Ausente']];
+function ladoForm(lado, v = {}) {
+  return `<fieldset class="lado"><legend>Pie ${lado === 'der' ? 'derecho' : 'izquierdo'}</legend>
+    ${campo('Uñas', chips(`${lado}_unas`, UNAS, v.unas))}
+    ${campo('Piel', chips(`${lado}_piel`, PIEL, v.piel))}
+    ${campo('Deformidades', chips(`${lado}_deform`, DEFORM, v.deform))}
+    <div class="fila2">${campo('Monofilamento 10 g', `<select name="${lado}_mono">${opciones([['', '—'], ['normal', 'Siente'], ['alterado', 'No siente']], v.mono)}</select>`)}
+    ${campo('Vibración (diapasón)', `<select name="${lado}_vibra">${opciones([['', '—'], ['normal', 'Normal'], ['alterado', 'Alterada']], v.vibra)}</select>`)}</div>
+    <div class="fila2">${campo('Pulso pedio', `<select name="${lado}_pedio">${opciones(PULSOS, v.pedio)}</select>`)}${campo('Pulso tibial posterior', `<select name="${lado}_tibial">${opciones(PULSOS, v.tibial)}</select>`)}</div>
+    <div class="fila2">${campo('Temperatura', `<select name="${lado}_temp">${opciones([['', '—'], ['normal', 'Normal'], ['fria', 'Fría'], ['caliente', 'Caliente']], v.temp)}</select>`)}
+    ${campo('Tipo de pie', `<select name="${lado}_tipo">${opciones([['', '—'], 'Normal', 'Plano', 'Cavo', 'Plano-valgo'], v.tipo)}</select>`)}</div>
+  </fieldset>`;
+}
+PEST.evaluacion = async (p) => {
+  const evals = (await db.dePaciente('evaluaciones', p.id)).sort((a, b) => b.fecha.localeCompare(a.fecha) || b.creado.localeCompare(a.creado));
+  return `<button class="btn primario ancho" id="nuevaEval">Nueva evaluación</button>
+    ${evals.map((e) => `<article class="bloque eval">
+      <header><h2>${fechaCorta(e.fecha)}</h2>${e.riesgo != null ? `<span class="riesgo r${e.riesgo}">Riesgo ${RIESGOS[e.riesgo].nombre.toLowerCase()}</span>` : ''}</header>
+      ${e.motivo ? `<p><b>Motivo:</b> ${esc(e.motivo)}</p>` : ''}
+      ${dibujar(e.marcas)}
+      ${leyendaMarcas(e.marcas)}
+      ${['der', 'izq'].map((l) => resumenLado(l, e[l])).join('')}
+      ${e.pisada || e.biomecanica ? `<p><b>Pisada:</b> ${esc(e.pisada || '—')}${e.biomecanica ? '<br><b>Biomecánica:</b> ' + esc(e.biomecanica) : ''}</p>` : ''}
+      ${e.riesgo != null ? `<p class="fuente">Control sugerido ${RIESGOS[e.riesgo].control} (${FUENTE_IWGDF}).</p>` : ''}
+      ${e.diagnostico ? `<p><b>Impresión / plan:</b> ${esc(e.diagnostico)}</p>` : ''}
+    </article>`).join('') || '<p class="vacio">Sin evaluaciones. La evaluación registra uñas, piel, sensibilidad, pulsos, pisada y el podograma.</p>'}`;
+};
+PEST.evaluacion.despues = (p) => { $('#nuevaEval').onclick = () => formEvaluacion(p); };
+function leyendaMarcas(m = []) {
+  return m.length ? `<ol class="leyenda">${m.map((x) => `<li><i style="background:${hallazgo(x.tipo).color}"></i>${esc(hallazgo(x.tipo).nombre)} (${x.pie === 'der' ? 'D' : 'I'})${x.nota ? ': ' + esc(x.nota) : ''}</li>`).join('')}</ol>` : '';
+}
+function resumenLado(l, v = {}) {
+  const lista = (x) => (Array.isArray(x) ? x.join(', ') : '');
+  const partes = [['Uñas', lista(v.unas)], ['Piel', lista(v.piel)], ['Deformidades', lista(v.deform)], ['Monofilamento', v.mono === 'alterado' ? 'no siente' : v.mono === 'normal' ? 'siente' : ''], ['Vibración', v.vibra], ['Pulso pedio', v.pedio], ['Pulso tibial', v.tibial], ['Temperatura', v.temp], ['Tipo', v.tipo]].filter(([, x]) => x);
+  return partes.length ? `<p class="lado-res"><b>${l === 'der' ? 'Derecho' : 'Izquierdo'}:</b> ${partes.map(([k, x]) => `${k} ${esc(x)}`).join(' · ')}</p>` : '';
+}
+
+async function formEvaluacion(p) {
+  const evals = (await db.dePaciente('evaluaciones', p.id)).sort((a, b) => b.fecha.localeCompare(a.fecha));
+  const previa = evals[0] || {};
+  let marcas = [];
+  const diabetico = !!p.antecedentes?.diabetes;
+  const d = await hoja('Evaluación podológica', `
+    ${evals.length ? '<button type="button" class="enlace" id="copiarPrevia">Copiar los datos de la evaluación anterior</button>' : ''}
+    <div class="fila2">${entrada('fecha', 'Fecha', hoy(), 'type="date" required')}${entrada('motivo', 'Motivo de consulta', '')}</div>
+    <h3>Podograma</h3>
+    <p class="ayuda">Elige el hallazgo y toca el lugar en el pie. Toca un número para quitarlo.</p>
+    <div class="selector-hallazgo">${HALLAZGOS.map((h, i) => `<label><input type="radio" name="_tipo" value="${h.id}" ${i === 0 ? 'checked' : ''}><span><i style="background:${h.color}"></i>${h.nombre}</span></label>`).join('')}</div>
+    <div id="lienzoPod"></div><div id="leyendaPod"></div>
+    ${ladoForm('der')}${ladoForm('izq')}
+    <h3>Pisada y biomecánica</h3>
+    ${campo('Pisada', `<select name="pisada">${opciones([['', '—'], 'Neutra', 'Pronadora', 'Supinadora', 'Mixta'], '')}</select>`)}
+    ${texto('biomecanica', 'Hallazgos biomecánicos (rodilla, cadera, marcha, dismetría)')}
+    <h3>Riesgo de pie diabético</h3>
+    <p class="ayuda">${diabetico ? 'Paciente con diabetes.' : 'Llénalo solo si el paciente tiene diabetes.'} Clasificación del ${FUENTE_IWGDF}. La decisión es tuya.</p>
+    ${marca('lops', 'Pérdida de sensibilidad protectora (LOPS)')}
+    ${marca('eap', 'Enfermedad arterial periférica (EAP)')}
+    ${marca('deformidad', 'Deformidad del pie')}
+    ${marca('ulceraPrevia', 'Úlcera previa')}
+    ${marca('amputacion', 'Amputación previa (menor o mayor)')}
+    ${marca('erct', 'Enfermedad renal crónica terminal')}
+    <p id="riesgoCalc" class="riesgo-calc"></p>
+    ${texto('diagnostico', 'Impresión diagnóstica y plan')}
+  `, {
+    alAbrir: (f) => {
+      const pintar = () => {
+        $('#lienzoPod', f).innerHTML = dibujar(marcas, { editable: true });
+        $('#leyendaPod', f).innerHTML = leyendaMarcas(marcas);
+        const svg = $('svg', f);
+        svg.onclick = (ev) => {
+          const m = ev.target.closest('.marca');
+          if (m) { marcas.splice(+m.dataset.i, 1); return pintar(); }
+          const pt = puntoDelToque(svg, ev);
+          marcas.push({ ...pt, tipo: f.elements._tipo.value });
+          pintar();
+        };
+      };
+      pintar();
+      const calc = () => {
+        const v = leer(f);
+        const r = riesgoIWGDF(v);
+        $('#riesgoCalc', f).innerHTML = (diabetico || ['lops', 'eap', 'deformidad', 'ulceraPrevia', 'amputacion', 'erct'].some((k) => v[k])) ? `Riesgo <b>${r.nombre.toLowerCase()}</b> (categoría ${r.nivel}): control ${r.control}.` : '';
+      };
+      f.addEventListener('change', (ev) => {
+        if (/_mono$/.test(ev.target.name) && ev.target.value === 'alterado') f.elements.lops.checked = true;
+        if (/_(pedio|tibial)$/.test(ev.target.name) && ev.target.value === 'ausente') aviso('Pulso ausente: valora si hay enfermedad arterial periférica');
+        calc();
+      });
+      calc();
+      $('#copiarPrevia', f)?.addEventListener('click', () => {
+        for (const l of ['der', 'izq']) for (const [k, v] of Object.entries(previa[l] || {})) {
+          if (Array.isArray(v)) $$(`[name="${l}_${k}"]`, f).forEach((c) => (c.checked = v.includes(c.value)));
+          else if (f.elements[`${l}_${k}`]) f.elements[`${l}_${k}`].value = v;
+        }
+        for (const k of ['lops', 'eap', 'deformidad', 'ulceraPrevia', 'amputacion', 'erct']) f.elements[k].checked = !!previa.factores?.[k];
+        f.elements.pisada.value = previa.pisada || '';
+        f.elements.biomecanica.value = previa.biomecanica || '';
+        marcas = structuredClone(previa.marcas || []);
+        pintar(); calc();
+        aviso('Datos copiados: revísalos antes de guardar');
+      });
+    },
+  });
+  if (!d) return;
+  const lado = (l) => ({ unas: d[`${l}_unas`], piel: d[`${l}_piel`], deform: d[`${l}_deform`], mono: d[`${l}_mono`], vibra: d[`${l}_vibra`], pedio: d[`${l}_pedio`], tibial: d[`${l}_tibial`], temp: d[`${l}_temp`], tipo: d[`${l}_tipo`] });
+  const factores = Object.fromEntries(['lops', 'eap', 'deformidad', 'ulceraPrevia', 'amputacion', 'erct'].map((k) => [k, d[k]]));
+  const usaRiesgo = diabetico || Object.values(factores).some(Boolean);
+  await db.guardar('evaluaciones', { pacienteId: p.id, fecha: d.fecha, motivo: d.motivo, marcas, der: lado('der'), izq: lado('izq'), pisada: d.pisada, biomecanica: d.biomecanica, factores, riesgo: usaRiesgo ? riesgoIWGDF(factores).nivel : null, diagnostico: d.diagnostico });
+  aviso('Evaluación guardada');
+  location.hash = `#/paciente/${p.id}/evaluacion`;
+  irA();
+}
+
+// ----- atenciones -----
+function tarjetaAtencion(a) {
+  return `<article class="atencion">
+    <header><b>${fechaCorta(a.fecha)}</b><span>${esc(nombreServicio(a.servicioId) || 'Atención')}${a.sesion ? ` · sesión ${a.sesion}` : ''}</span></header>
+    ${a.motivo ? `<p><b>Motivo:</b> ${esc(a.motivo)}</p>` : ''}
+    ${a.procedimiento ? `<p><b>Procedimiento:</b> ${esc(a.procedimiento)}</p>` : ''}
+    ${a.indicaciones ? `<p><b>Indicaciones:</b> ${esc(a.indicaciones)}</p>` : ''}
+    ${a.proximoControl ? `<p><b>Próximo control:</b> ${fechaCorta(a.proximoControl)}</p>` : ''}
+    ${(a.correcciones || []).map((c) => `<p class="correccion"><b>Corrección ${fechaCorta(c.fecha)}:</b> ${esc(c.texto)}</p>`).join('')}
+    <button class="enlace" data-corregir="${a.id}">Añadir corrección</button>
+  </article>`;
+}
+PEST.atenciones = async (p) => {
+  const lista = (await db.dePaciente('atenciones', p.id)).sort((a, b) => b.fecha.localeCompare(a.fecha) || b.creado.localeCompare(a.creado));
+  return `<button class="btn primario ancho" id="nuevaAt">Nueva atención</button>${lista.map(tarjetaAtencion).join('') || '<p class="vacio">Sin atenciones registradas.</p>'}
+    <p class="ayuda">Las atenciones no se borran: si algo quedó mal, añade una corrección.</p>`;
+};
+PEST.atenciones.despues = (p) => {
+  $('#nuevaAt').onclick = () => formAtencion(p);
+  $$('[data-corregir]').forEach((b) => (b.onclick = async () => {
+    const d = await hoja('Corrección', texto('texto', 'Qué se corrige y por qué', '', 'required'));
+    if (!d) return;
+    const a = await db.uno('atenciones', b.dataset.corregir);
+    (a.correcciones ||= []).push({ fecha: hoy(), texto: d.texto });
+    await db.guardar('atenciones', a);
+    irA();
+  }));
+};
+
+async function formAtencion(p, { cita } = {}) {
+  const [paquetes, atenciones] = await Promise.all([db.dePaciente('paquetes', p.id), db.dePaciente('atenciones', p.id)]);
+  const activos = paquetes.filter((q) => q.estado !== 'terminado').map((q) => ({ q, e: estadoPaquete(q, atenciones.filter((a) => a.paqueteId === q.id)) }));
+  const sCita = cita?.servicioId && servicio(cita.servicioId);
+  const paqDeCita = sCita?.sesiones ? activos.find((x) => x.q.servicioId === sCita.id) : null;
+  const d = await hoja('Nueva atención', `
+    ${alertas(p) ? `<div class="mini-alertas">${alertas(p)}</div>` : ''}
+    ${entrada('fecha', 'Fecha', cita?.fecha || hoy(), 'type="date" required')}
+    ${activos.length ? campo('¿Es sesión de un paquete?', `<select name="paqueteId"><option value="">No, servicio suelto</option>${activos.map(({ q, e }) => `<option value="${q.id}" ${paqDeCita?.q.id === q.id ? 'selected' : ''}>${esc(q.nombre)} · sesión ${e.usadas + 1} de ${q.sesiones}</option>`).join('')}</select>`) : ''}
+    <div id="bloqueServicio">${campo('Servicio', `<select name="servicioId">${opcionesServicio(paqDeCita ? '' : cita?.servicioId)}</select>`)}
+      <p class="ayuda" id="notaPaquete" hidden>Es un servicio por paquete: se abrirá el paquete y esta será la sesión 1.</p>
+      ${entrada('precio', 'Precio (S/)', '', 'inputmode="decimal"')}</div>
+    ${texto('motivo', 'Motivo / síntomas', cita?.motivo || '')}
+    ${texto('procedimiento', 'Procedimiento realizado')}
+    ${texto('indicaciones', 'Indicaciones al paciente')}
+    ${entrada('proximoControl', 'Próximo control', '', 'type="date"')}
+    <h3>Cobro</h3>
+    <div class="fila2">${entrada('pago', 'Pagó ahora (S/)', '', 'inputmode="decimal"')}${campo('Medio', `<select name="medio">${opciones(MEDIOS)}</select>`)}</div>
+  `, {
+    alAbrir: (f) => {
+      const ajustar = () => {
+        const enPaq = f.elements.paqueteId?.value;
+        $('#bloqueServicio', f).hidden = !!enPaq;
+        const s = servicio(f.elements.servicioId.value);
+        $('#notaPaquete', f).hidden = !s?.sesiones;
+        if (s && !f.elements.precio.dataset.tocado) f.elements.precio.value = s.precio ? (s.precio / 100).toFixed(2) : '';
+        if (s?.sesiones && s.intervaloDias && !f.elements.proximoControl.dataset.tocado) f.elements.proximoControl.value = sumarDias(f.elements.fecha.value, s.intervaloDias);
+      };
+      f.elements.precio.oninput = () => (f.elements.precio.dataset.tocado = 1);
+      f.elements.proximoControl.oninput = () => (f.elements.proximoControl.dataset.tocado = 1);
+      f.elements.servicioId.onchange = ajustar;
+      f.elements.paqueteId && (f.elements.paqueteId.onchange = ajustar);
+      ajustar();
+    },
+  });
+  if (!d) return;
+  let paqueteId = d.paqueteId || null;
+  let sesion = null;
+  let servicioId = d.servicioId;
+  const s = servicio(servicioId);
+  if (paqueteId) {
+    const x = activos.find((y) => y.q.id === paqueteId);
+    servicioId = x.q.servicioId; sesion = x.e.usadas + 1;
+    if (sesion >= x.q.sesiones) { x.q.estado = 'terminado'; await db.guardar('paquetes', x.q); }
+  } else if (s?.sesiones) {
+    const q = await db.guardar('paquetes', { pacienteId: p.id, servicioId: s.id, nombre: s.nombre, sesiones: s.sesiones, intervaloDias: s.intervaloDias, inicio: d.fecha, precio: cent(d.precio), estado: s.sesiones === 1 ? 'terminado' : 'activo' });
+    paqueteId = q.id; sesion = 1;
+  }
+  const at = await db.guardar('atenciones', { pacienteId: p.id, fecha: d.fecha, servicioId, paqueteId, sesion, motivo: d.motivo, procedimiento: d.procedimiento, indicaciones: d.indicaciones, proximoControl: d.proximoControl, citaId: cita?.id });
+  if (!d.paqueteId && cent(d.precio)) await db.guardar('cargos', { pacienteId: p.id, fecha: d.fecha, monto: cent(d.precio), concepto: s?.nombre || 'Atención', atencionId: at.id });
+  if (cent(d.pago)) await db.guardar('pagos', { pacienteId: p.id, fecha: d.fecha, monto: cent(d.pago), medio: d.medio, concepto: s?.nombre || nombreServicio(servicioId) || 'Atención' });
+  if (cita) { cita.estado = 'atendida'; await db.guardar('citas', cita); }
+  pedirPersistencia();
+  aviso('Atención guardada');
+  location.hash = `#/paciente/${p.id}/atenciones`;
+  irA();
+}
+
+// ----- fotos -----
+const urls = [];
+PEST.fotos = async (p) => {
+  urls.splice(0).forEach(URL.revokeObjectURL);
+  const fotos = (await db.dePaciente('fotos', p.id)).sort((a, b) => b.fecha.localeCompare(a.fecha) || b.creado.localeCompare(a.creado));
+  const u = (f) => { const x = URL.createObjectURL(f.blob); urls.push(x); return x; };
+  return `<label class="btn primario ancho">Tomar o subir foto<input type="file" accept="image/*" capture="environment" id="subirFoto" hidden></label>
+    <div class="galeria">${fotos.map((f) => `<figure data-foto="${f.id}"><img src="${u(f)}" alt="" loading="lazy"><figcaption><b>${esc(f.etiqueta)}</b> ${fechaCorta(f.fecha)}${f.nota ? '<br>' + esc(f.nota) : ''}</figcaption></figure>`).join('')}</div>
+    ${fotos.length ? '' : '<p class="vacio">Guarda fotos de antes, durante y después del tratamiento para ver la evolución.</p>'}`;
+};
+PEST.fotos.despues = (p) => {
+  $('#subirFoto').onchange = async (e) => {
+    const archivo = e.target.files[0];
+    if (!archivo) return;
+    const blob = await reducirImagen(archivo);
+    const d = await hoja('Guardar foto', `<img class="previa" src="${URL.createObjectURL(blob)}" alt="">
+      ${campo('Momento', `<select name="etiqueta">${opciones(['Antes', 'Durante', 'Después', 'Control'])}</select>`)}
+      ${entrada('nota', 'Nota (zona, pie)', '')}`);
+    if (!d) return;
+    await db.guardar('fotos', { pacienteId: p.id, fecha: hoy(), etiqueta: d.etiqueta, nota: d.nota, blob });
+    pedirPersistencia();
+    irA();
+  };
+  $$('[data-foto]').forEach((fig) => (fig.onclick = async () => {
+    const src = $('img', fig).src;
+    const r = await hoja('Foto', `<img class="foto-grande" src="${src}" alt=""><p>${$('figcaption', fig).innerHTML}</p>`, { boton: 'Borrar esta foto', peligro: true });
+    if (r && confirm('¿Borrar esta foto del celular? No se puede recuperar salvo desde una copia.')) { await db.borrar('fotos', fig.dataset.foto); irA(); }
+  }));
+};
+async function reducirImagen(archivo, max = 1600) {
+  const bmp = await createImageBitmap(archivo);
+  const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.82));
+}
+
+// ----- cuenta del paciente -----
+PEST.cuenta = async (p) => {
+  const [cargos, pagos] = await Promise.all([db.dePaciente('cargos', p.id), db.dePaciente('pagos', p.id)]);
+  const s = saldo(cargos, pagos);
+  const movs = [...cargos.map((c) => ({ ...c, tipo: 'cargo' })), ...pagos.map((x) => ({ ...x, tipo: 'pago' }))].sort((a, b) => b.fecha.localeCompare(a.fecha) || b.creado.localeCompare(a.creado));
+  return `<div class="saldo ${s > 0 ? 'debe' : ''}"><small>${s > 0 ? 'Debe' : s < 0 ? 'Saldo a favor' : 'Al día'}</small><b>${soles(Math.abs(s))}</b></div>
+    <div class="acciones-rapidas"><button class="btn primario" id="cobrar">Registrar pago</button><button class="btn" id="cargo">Añadir cargo</button></div>
+    ${movs.map((m) => `<div class="linea mov ${m.tipo}"><div><b>${esc(m.concepto)}</b><small>${fechaCorta(m.fecha)}${m.medio ? ' · ' + m.medio : ''}</small></div><span>${m.tipo === 'pago' ? '−' : '+'} ${soles(m.monto)}</span></div>`).join('') || '<p class="vacio">Sin movimientos.</p>'}`;
+};
+PEST.cuenta.despues = (p) => {
+  $('#cobrar').onclick = () => cobrar(p.id);
+  $('#cargo').onclick = async () => {
+    const d = await hoja('Añadir cargo', `${campo('Servicio', `<select name="servicioId">${opcionesServicio('')}</select>`)}${entrada('concepto', 'Concepto', '', 'required')}${entrada('monto', 'Monto (S/)', '', 'inputmode="decimal" required')}${entrada('fecha', 'Fecha', hoy(), 'type="date"')}`, {
+      alAbrir: (f) => (f.elements.servicioId.onchange = () => { const s = servicio(f.elements.servicioId.value); if (s) { f.elements.concepto.value = s.nombre; f.elements.monto.value = s.precio ? (s.precio / 100).toFixed(2) : ''; } }),
+    });
+    if (!d || !cent(d.monto)) return;
+    await db.guardar('cargos', { pacienteId: p.id, fecha: d.fecha || hoy(), monto: cent(d.monto), concepto: d.concepto });
+    irA();
+  };
+};
+async function cobrar(pacienteId) {
+  const pacientes = pacienteId ? [] : await pacientesOrdenados();
+  const d = await hoja('Registrar pago', `
+    ${pacienteId ? '' : campo('Paciente', `<select name="pacienteId" required data-nombre="Paciente">${opciones([['', '— Elegir —'], ...pacientes.map((p) => [p.id, p.nombre])])}</select>`)}
+    <div class="fila2">${entrada('monto', 'Monto (S/)', '', 'inputmode="decimal" required')}${campo('Medio', `<select name="medio">${opciones(MEDIOS)}</select>`)}</div>
+    ${entrada('concepto', 'Concepto', 'Pago a cuenta')}${entrada('fecha', 'Fecha', hoy(), 'type="date"')}`);
+  if (!d || !cent(d.monto)) return;
+  await db.guardar('pagos', { pacienteId: pacienteId || d.pacienteId, fecha: d.fecha || hoy(), monto: cent(d.monto), medio: d.medio, concepto: d.concepto || 'Pago' });
+  aviso('Pago registrado');
+  irA();
+}
+
+// ----- consentimientos -----
+const textoConsentimiento = (c, p, proc) => `Yo, ${p.nombre}${p.dni ? ', con DNI ' + p.dni : ''}, declaro que ${c.especialista ? 'el/la podólogo(a) ' + c.especialista + (c.colegiatura ? ' (' + c.colegiatura + ')' : '') : 'el/la podólogo(a) de ' + c.nombre} me explicó en palabras sencillas el procedimiento: ${proc}.
+
+Me informó en qué consiste, para qué sirve, los riesgos más frecuentes (dolor o molestia temporal, sangrado leve, infección, inflamación, que el problema vuelva a aparecer), las alternativas y lo que puede pasar si no me trato. Pude hacer preguntas y me las respondieron.
+
+Informé mis enfermedades, alergias y medicamentos (en especial diabetes, problemas de circulación o anticoagulantes).
+
+Autorizo el procedimiento y el registro de mis datos de salud y fotografías en mi historia clínica de ${c.nombre}, que se usan solo para mi atención. Sé que puedo retirar esta autorización en cualquier momento.`;
+PEST.documentos = async (p) => {
+  const docs = (await db.dePaciente('consentimientos', p.id)).sort((a, b) => b.creado.localeCompare(a.creado));
+  return `<button class="btn primario ancho" id="nuevoCons">Nuevo consentimiento informado</button>
+    ${docs.map((d) => `<article class="bloque"><header><h2>${esc(d.procedimiento)}</h2><small>${fechaCorta(d.fecha)}</small></header>
+      <p class="texto-legal">${esc(d.texto).replace(/\n/g, '<br>')}</p>
+      <figure class="firma"><img src="${d.firma}" alt="Firma"><figcaption>${esc(d.firmante)}${d.dniFirmante ? ' · DNI ' + esc(d.dniFirmante) : ''}</figcaption></figure>
+      <button class="enlace" data-imprimir-doc="${d.id}">Imprimir o guardar en PDF</button></article>`).join('') || '<p class="vacio">Sin documentos firmados.</p>'}`;
+};
+PEST.documentos.despues = (p) => {
+  $('#nuevoCons').onclick = async () => {
+    const c = await centro();
+    let vacio = true, firma = '';
+    const d = await hoja('Consentimiento informado', `
+      <p class="banda">Modelo general. Revísalo y ajústalo a tu práctica antes de usarlo con pacientes; si puedes, consulta a un asesor legal.</p>
+      ${campo('Procedimiento', `<select name="procedimiento">${opciones([...servicios.map((s) => s.nombre), 'Otro'])}</select>`)}
+      ${entrada('otro', 'Si es otro, ¿cuál?')}
+      ${texto('texto', 'Texto (puedes editarlo)', textoConsentimiento(c, p, servicios[0]?.nombre || ''), 'rows="12"')}
+      <div class="fila2">${entrada('firmante', 'Nombre de quien firma', p.nombre, 'required')}${entrada('dniFirmante', 'DNI', p.dni, 'inputmode="numeric"')}</div>
+      <p class="ayuda">Firma con el dedo:</p><canvas class="lienzo-firma" width="600" height="220"></canvas>
+      <button type="button" class="enlace" id="limpiarFirma">Borrar firma</button>`, {
+      boton: 'Guardar firmado',
+      alAbrir: (f) => {
+        const actualizar = () => { const proc = f.elements.procedimiento.value === 'Otro' ? f.elements.otro.value || '___' : f.elements.procedimiento.value; f.elements.texto.value = textoConsentimiento(c, p, proc); };
+        f.elements.procedimiento.onchange = actualizar; f.elements.otro.oninput = actualizar;
+        const cv = $('canvas', f), ctx = cv.getContext('2d');
+        ctx.lineWidth = 3.5; ctx.lineCap = 'round'; ctx.strokeStyle = '#1f2937';
+        let dibujando = false;
+        const pos = (e) => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height]; };
+        cv.onpointerdown = (e) => { dibujando = true; vacio = false; cv.setPointerCapture(e.pointerId); ctx.beginPath(); ctx.moveTo(...pos(e)); };
+        cv.onpointermove = (e) => { if (dibujando) { ctx.lineTo(...pos(e)); ctx.stroke(); } };
+        cv.onpointerup = () => (dibujando = false);
+        $('#limpiarFirma', f).onclick = () => { ctx.clearRect(0, 0, cv.width, cv.height); vacio = true; };
+        f.addEventListener('submit', (e) => {
+          if (vacio) { e.preventDefault(); e.stopImmediatePropagation(); aviso('Falta la firma'); cv.scrollIntoView({ block: 'center' }); return; }
+          firma = cv.toDataURL('image/png');
+        }, { capture: true });
+      },
+    });
+    if (!d) return;
+    if (!firma) { aviso('Falta la firma'); return; }
+    await db.guardar('consentimientos', { pacienteId: p.id, fecha: hoy(), procedimiento: d.procedimiento === 'Otro' ? d.otro : d.procedimiento, texto: d.texto, firmante: d.firmante, dniFirmante: d.dniFirmante, firma });
+    aviso('Consentimiento guardado');
+    irA();
+  };
+  $$('[data-imprimir-doc]').forEach((b) => (b.onclick = () => imprimirDoc(b.closest('article'))));
+};
+
+// ----- impresión -----
+async function cabeceraImpresion() {
+  const c = await centro();
+  return `<header class="imp-cab"><img src="logo.png" alt="PodoVital"><div><b>${esc(c.nombre)}</b><br>${esc(c.especialista)}${c.colegiatura ? ' · ' + esc(c.colegiatura) : ''}<br>${esc(c.direccion)} · ${esc(c.telefono)}</div></header>`;
+}
+function imprimirHTML(html) {
+  const zona = $('#impresion');
+  zona.innerHTML = html;
+  setTimeout(() => { window.print(); }, 300);
+}
+async function imprimirHistoria(p) {
+  const [evals, atenciones] = await Promise.all([db.dePaciente('evaluaciones', p.id), db.dePaciente('atenciones', p.id)]);
+  const a = p.antecedentes || {};
+  imprimirHTML(`${await cabeceraImpresion()}
+    <h1>Historia podológica</h1>
+    <p><b>${esc(p.nombre)}</b> · ${[p.dni && 'DNI ' + esc(p.dni), p.nacimiento && edad(p.nacimiento) + ' años', esc(p.celular)].filter(Boolean).join(' · ')}</p>
+    <p><b>Antecedentes:</b> ${[a.diabetes && 'Diabetes ' + esc(a.tipoDiabetes || ''), a.hta && 'Hipertensión', a.anticoagulantes && 'Anticoagulantes', a.circulacion && 'Problema circulatorio', a.alergias && 'Alergias: ' + esc(a.alergias), a.medicacion && 'Medicación: ' + esc(a.medicacion), a.otros && esc(a.otros)].filter(Boolean).join(' · ') || 'Ninguno registrado'}</p>
+    ${evals.sort((x, y) => y.fecha.localeCompare(x.fecha)).map((e) => `<section class="imp-bloque"><h2>Evaluación ${fechaCorta(e.fecha)}${e.riesgo != null ? ' · riesgo ' + RIESGOS[e.riesgo].nombre.toLowerCase() + ' (IWGDF 2023)' : ''}</h2>
+      <div class="imp-pod">${dibujar(e.marcas)}${leyendaMarcas(e.marcas)}</div>${resumenLado('der', e.der)}${resumenLado('izq', e.izq)}
+      ${e.pisada ? `<p><b>Pisada:</b> ${esc(e.pisada)}</p>` : ''}${e.biomecanica ? `<p><b>Biomecánica:</b> ${esc(e.biomecanica)}</p>` : ''}${e.diagnostico ? `<p><b>Impresión / plan:</b> ${esc(e.diagnostico)}</p>` : ''}</section>`).join('')}
+    <h2>Atenciones</h2>${atenciones.sort((x, y) => y.fecha.localeCompare(x.fecha)).map(tarjetaAtencion).join('') || '<p>Sin atenciones.</p>'}
+    <p class="imp-firma">Firma y sello</p>`);
+}
+async function imprimirDoc(article) {
+  imprimirHTML(`${await cabeceraImpresion()}<h1>Consentimiento informado</h1>${article.innerHTML}`);
+}
+
+// ---------- caja ----------
+let periodoCaja = 'hoy';
+vistas.caja = async (q) => {
+  const [pagos, gastos, cargos, pacientes] = await Promise.all([db.todos('pagos'), db.todos('gastos'), db.todos('cargos'), db.todos('pacientes')]);
+  const porId = Object.fromEntries(pacientes.map((p) => [p.id, p]));
+  const f = hoy();
+  const enPeriodo = (x) => (periodoCaja === 'hoy' ? x.fecha === f : x.fecha.slice(0, 7) === f.slice(0, 7));
+  const ing = pagos.filter(enPeriodo), gas = gastos.filter(enPeriodo);
+  const tIng = ing.reduce((s, x) => s + x.monto, 0), tGas = gas.reduce((s, x) => s + x.monto, 0);
+  const porMedio = MEDIOS.map((m) => [m, ing.filter((x) => x.medio === m).reduce((s, x) => s + x.monto, 0)]).filter(([, v]) => v);
+  const deudas = pacientes.map((p) => ({ p, s: saldo(cargos.filter((c) => c.pacienteId === p.id), pagos.filter((x) => x.pacienteId === p.id)) })).filter((x) => x.s > 0).sort((a, b) => b.s - a.s);
+  const movs = [...ing.map((x) => ({ ...x, tipo: 'ing', nombre: porId[x.pacienteId]?.nombre })), ...gas.map((x) => ({ ...x, tipo: 'gas' }))].sort((a, b) => b.fecha.localeCompare(a.fecha) || b.creado.localeCompare(a.creado));
+  const verDeudas = q === 'deudas';
+  return `
+    <div class="segmento"><button data-per="hoy" class="${periodoCaja === 'hoy' && !verDeudas ? 'activo' : ''}">Hoy</button><button data-per="mes" class="${periodoCaja === 'mes' && !verDeudas ? 'activo' : ''}">Este mes</button><a href="#/caja?deudas" class="${verDeudas ? 'activo' : ''}">Deudas</a></div>
+    ${verDeudas ? `<section class="bloque"><header><h2>Pacientes que deben</h2><b>${soles(deudas.reduce((s, x) => s + x.s, 0))}</b></header>
+      ${deudas.map(({ p, s }) => `<a class="linea" href="#/paciente/${p.id}/cuenta"><div><b>${esc(p.nombre)}</b><small>${esc(p.celular || '')}</small></div><span class="monto-debe">${soles(s)}</span></a>`).join('') || '<p class="vacio">Nadie debe. 🎉</p>'}</section>` : `
+    <div class="tarjetas">
+      <div class="tarjeta"><small>Ingresos</small><b>${soles(tIng)}</b></div>
+      <div class="tarjeta"><small>Gastos</small><b>${soles(tGas)}</b></div>
+      <div class="tarjeta naranja"><small>Neto</small><b>${soles(tIng - tGas)}</b></div>
+    </div>
+    ${porMedio.length ? `<div class="medios">${porMedio.map(([m, v]) => `<span><small>${m}</small>${soles(v)}</span>`).join('')}</div>` : ''}
+    <div class="acciones-rapidas"><button class="btn primario" id="cobrarCaja">Registrar pago</button><button class="btn" id="gasto">Registrar gasto</button></div>
+    <section class="bloque"><header><h2>Movimientos</h2></header>
+      ${movs.map((m) => `<div class="linea mov ${m.tipo === 'ing' ? 'pago' : 'cargo'}" ${m.tipo === 'gas' ? `data-gasto="${m.id}"` : ''}><div><b>${esc(m.tipo === 'ing' ? m.nombre || 'Paciente' : m.concepto)}</b><small>${fechaCorta(m.fecha)} · ${m.medio || ''} ${m.tipo === 'ing' ? '· ' + esc(m.concepto) : '· gasto'}</small></div><span>${m.tipo === 'ing' ? '+' : '−'} ${soles(m.monto)}</span></div>`).join('') || '<p class="vacio">Sin movimientos.</p>'}
+    </section>`}`;
+};
+vistas.caja.despues = () => {
+  $$('[data-per]').forEach((b) => (b.onclick = () => { periodoCaja = b.dataset.per; location.hash = '#/caja'; irA(); }));
+  $('#cobrarCaja')?.addEventListener('click', () => cobrar());
+  $('#gasto')?.addEventListener('click', () => formGasto());
+  $$('[data-gasto]').forEach((x) => (x.onclick = async () => formGasto(await db.uno('gastos', x.dataset.gasto))));
+};
+async function formGasto(g = {}) {
+  const d = await hoja(g.id ? 'Gasto' : 'Registrar gasto', `
+    ${entrada('concepto', 'Concepto', g.concepto, 'required list="tiposGasto"')}
+    <datalist id="tiposGasto">${['Alquiler', 'Materiales e insumos', 'Esterilización', 'Luz y agua', 'Internet y teléfono', 'Publicidad', 'Plantillas (laboratorio)', 'Otros'].map((x) => `<option value="${x}">`).join('')}</datalist>
+    <div class="fila2">${entrada('monto', 'Monto (S/)', g.monto ? (g.monto / 100).toFixed(2) : '', 'inputmode="decimal" required')}${campo('Medio', `<select name="medio">${opciones(MEDIOS, g.medio)}</select>`)}</div>
+    ${entrada('fecha', 'Fecha', g.fecha || hoy(), 'type="date"')}
+    ${g.id ? '<button type="button" class="enlace peligro-texto" id="borrarGasto">Borrar este gasto</button>' : ''}`, {
+    alAbrir: (f) => $('#borrarGasto', f)?.addEventListener('click', async () => { if (confirm('¿Borrar este gasto?')) { await db.borrar('gastos', g.id); f.cerrar(null); irA(); } }),
+  });
+  if (!d || !cent(d.monto)) return;
+  await db.guardar('gastos', { ...g, concepto: d.concepto, monto: cent(d.monto), medio: d.medio, fecha: d.fecha || hoy() });
+  irA();
+}
+
+// ---------- más ----------
+let eventoInstalar = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); eventoInstalar = e; });
+vistas.mas = async () => {
+  const instalada = matchMedia('(display-mode: standalone)').matches;
+  return `<img class="logo-mas" src="logo.png" alt="PodoVital, podología y biomecánica">
+    <nav class="menu">
+      <a href="#/servicios"><b>Servicios y precios</b><small>Lo que ofreces, duración, paquetes</small></a>
+      <a href="#/centro"><b>Datos del centro</b><small>Especialista, colegiatura, dirección</small></a>
+      <a href="#/copia"><b>Copia de seguridad</b><small>Guardar o recuperar todos los datos</small></a>
+      <a href="#/seguridad"><b>Bloqueo con PIN</b><small>Pide un código al abrir</small></a>
+      ${instalada ? '' : '<a href="#/instalar"><b>Instalar en el celular</b><small>Ícono en la pantalla de inicio</small></a>'}
+    </nav>
+    <p class="ayuda centro">Los datos se guardan solo en este celular. Haz copias seguido.</p>`;
+};
+
+vistas.servicios = async () => `<a href="#/mas" class="volver">‹ Más</a><h1>Servicios y precios</h1>
+  ${servicios.map((s) => `<button class="linea" data-serv="${s.id}"><div><b>${esc(s.nombre)}</b><small>${s.duracion} min${s.sesiones ? ` · paquete de ${s.sesiones} sesiones cada ${s.intervaloDias} días` : ''}</small></div><span class="${s.precio ? '' : 'falta'}">${s.precio ? soles(s.precio) : 'Sin precio'}</span></button>`).join('')}
+  <button class="btn ancho" id="nuevoServ">Añadir servicio</button>
+  <p class="ayuda">Los paquetes son tratamientos por sesiones (por ejemplo, hongos en 6 sesiones). El precio de un paquete es el total; se cobra al abrirlo.</p>`;
+vistas.servicios.despues = () => {
+  $$('[data-serv]').forEach((b) => (b.onclick = () => formServicio(servicio(b.dataset.serv))));
+  $('#nuevoServ').onclick = () => formServicio({ orden: servicios.length, duracion: 30, sesiones: 0 });
+};
+async function formServicio(s) {
+  const d = await hoja(s.id ? 'Servicio' : 'Nuevo servicio', `
+    ${entrada('nombre', 'Nombre', s.nombre, 'required')}
+    <div class="fila2">${entrada('precio', 'Precio (S/)', s.precio ? (s.precio / 100).toFixed(2) : '', 'inputmode="decimal"')}${entrada('duracion', 'Duración (min)', s.duracion, 'inputmode="numeric"')}</div>
+    <div class="fila2">${entrada('sesiones', 'Sesiones (0 = suelto)', s.sesiones || 0, 'inputmode="numeric"')}${entrada('intervaloDias', 'Cada cuántos días', s.intervaloDias || '', 'inputmode="numeric"')}</div>
+    ${s.id ? '<button type="button" class="enlace peligro-texto" id="ocultar">Dejar de ofrecer este servicio</button>' : ''}`, {
+    alAbrir: (f) => $('#ocultar', f)?.addEventListener('click', async () => { s.oculto = true; await db.guardar('servicios', s); await cargarServicios(); f.cerrar(null); irA(); }),
+  });
+  if (!d) return;
+  Object.assign(s, { nombre: d.nombre, precio: cent(d.precio), duracion: +d.duracion || 30, sesiones: +d.sesiones || 0, intervaloDias: +d.intervaloDias || 0 });
+  await db.guardar('servicios', s);
+  await cargarServicios();
+  irA();
+}
+
+vistas.centro = async () => {
+  const c = await centro();
+  return `<a href="#/mas" class="volver">‹ Más</a><h1>Datos del centro</h1>
+  <form id="formCentro" class="bloque">
+    ${entrada('nombre', 'Nombre del centro', c.nombre)}${entrada('especialista', 'Especialista', c.especialista, 'placeholder="Nombre del podólogo(a)"')}
+    ${entrada('colegiatura', 'Colegiatura', c.colegiatura, 'placeholder="Ej.: CTMP 0000"')}${entrada('direccion', 'Dirección', c.direccion)}${entrada('telefono', 'Teléfono', c.telefono)}
+    <button class="btn primario ancho">Guardar</button></form>
+  <p class="ayuda">Aparecen en los recordatorios, la historia impresa y los consentimientos.</p>`;
+};
+vistas.centro.despues = () => { $('#formCentro').onsubmit = async (e) => { e.preventDefault(); await db.ajuste('centro', leer(e.target)); aviso('Datos guardados'); }; };
+
+vistas.copia = async () => {
+  const ultima = await db.ajuste('ultimaCopia');
+  const n = (await db.todos('pacientes')).length;
+  return `<a href="#/mas" class="volver">‹ Más</a><h1>Copia de seguridad</h1>
+    <section class="bloque"><p>Todo (pacientes, historias, fotos, agenda y caja) vive solo en este celular. Si se pierde, se roba o se borra el navegador, sin copia se pierde todo.</p>
+    <p><b>Última copia:</b> ${ultima ? fechaCorta(ultima.slice(0, 10)) : 'nunca'} · ${n} pacientes</p>
+    <button class="btn primario ancho" id="exportar">Guardar copia ahora</button>
+    <p class="ayuda">Envíala a tu Google Drive o a tu correo (no a un chat de WhatsApp compartido). Contiene datos de salud: guárdala en un lugar privado. Lo ideal: una copia cada semana.</p></section>
+    <section class="bloque"><h2>Recuperar una copia</h2><p class="ayuda">Úsalo en un celular nuevo o si se borraron los datos.</p>
+    <label class="btn ancho">Elegir archivo de copia<input type="file" accept=".json,application/json" id="importar" hidden></label></section>`;
+};
+vistas.copia.despues = () => {
+  $('#exportar').onclick = async () => {
+    const blob = await db.exportar();
+    const nombre = `PodoVital-copia-${hoy()}.json`;
+    const archivo = new File([blob], nombre, { type: 'application/json' });
+    let hecho = false;
+    if (navigator.canShare?.({ files: [archivo] })) {
+      try { await navigator.share({ files: [archivo], title: nombre }); hecho = true; } catch (e) { if (e.name === 'AbortError') return; }
+    }
+    if (!hecho) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nombre; a.click(); }
+    await db.ajuste('ultimaCopia', new Date().toISOString());
+    aviso('Copia lista'); irA();
+  };
+  $('#importar').onchange = async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const txt = await f.text();
+    try {
+      let n;
+      try { n = await db.importar(txt); } catch (err) {
+        if (!/reemplazar/.test(err.message)) throw err;
+        if (!confirm('Este celular ya tiene pacientes. Si recuperas la copia, se REEMPLAZA todo lo actual por lo de la copia. ¿Continuar?')) return;
+        n = await db.importar(txt, { reemplazar: true });
+      }
+      await cargarServicios();
+      aviso(`Copia recuperada: ${n} pacientes`);
+      location.hash = '#/inicio';
+    } catch (err) { alert(err.message); }
+  };
+};
+
+// ---------- PIN ----------
+async function hash(t) { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('podovital:' + t)); return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join(''); }
+vistas.seguridad = async () => {
+  const tiene = !!(await db.ajuste('pin'));
+  return `<a href="#/mas" class="volver">‹ Más</a><h1>Bloqueo con PIN</h1>
+    <section class="bloque"><p>${tiene ? 'El PIN está activado: se pide al abrir y tras 5 minutos fuera de la app.' : 'Pide un código de 4 a 6 números al abrir la app, por si alguien más usa el celular.'}</p>
+    <button class="btn primario ancho" id="ponerPin">${tiene ? 'Cambiar PIN' : 'Activar PIN'}</button>
+    ${tiene ? '<button class="btn ancho" id="quitarPin">Quitar PIN</button>' : ''}
+    <p class="ayuda">El PIN evita miradas curiosas, pero no cifra los datos. Usa también el bloqueo de pantalla del celular.</p></section>`;
+};
+vistas.seguridad.despues = () => {
+  $('#ponerPin').onclick = async () => {
+    const d = await hoja('Nuevo PIN', `${entrada('a', 'PIN (4 a 6 números)', '', 'type="password" inputmode="numeric" pattern="[0-9]*" required')}${entrada('b', 'Repite el PIN', '', 'type="password" inputmode="numeric" required')}`);
+    if (!d) return;
+    if (!/^\d{4,6}$/.test(d.a) || d.a !== d.b) return aviso('Los PIN no coinciden o no son de 4 a 6 números');
+    await db.ajuste('pin', await hash(d.a)); aviso('PIN activado'); irA();
+  };
+  $('#quitarPin')?.addEventListener('click', async () => { await db.ajuste('pin', null); aviso('PIN quitado'); irA(); });
+};
+async function pedirPin() {
+  const guardado = await db.ajuste('pin');
+  if (!guardado) return;
+  const capa = $('#bloqueo');
+  capa.hidden = false;
+  const inp = $('input', capa);
+  inp.value = ''; setTimeout(() => inp.focus(), 100);
+  await new Promise((ok) => {
+    $('form', capa).onsubmit = async (e) => {
+      e.preventDefault();
+      if ((await hash(inp.value)) === guardado) { capa.hidden = true; ok(); } else { inp.value = ''; $('.error', capa).textContent = 'PIN incorrecto'; }
+    };
+  });
+}
+let ocultoDesde = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) ocultoDesde = Date.now();
+  else if (ocultoDesde && Date.now() - ocultoDesde > 5 * 60e3) pedirPin();
+});
+
+vistas.instalar = async () => {
+  const ios = /iphone|ipad/i.test(navigator.userAgent);
+  return `<a href="#/mas" class="volver">‹ Más</a><h1>Instalar en el celular</h1><section class="bloque">
+    ${eventoInstalar ? '<button class="btn primario ancho" id="instalarYa">Instalar PodoVital</button>' : ''}
+    ${ios ? '<ol><li>Abre esta página en <b>Safari</b>.</li><li>Toca el botón <b>Compartir</b> (cuadrado con flecha).</li><li>Elige <b>Agregar a inicio</b>.</li></ol>'
+      : '<ol><li>Abre esta página en <b>Chrome</b>.</li><li>Toca los <b>tres puntos</b> arriba a la derecha.</li><li>Elige <b>Instalar app</b> o <b>Agregar a la pantalla principal</b>.</li></ol>'}
+    <p class="ayuda">Queda como una app con su ícono, funciona sin internet y no ocupa la tienda de aplicaciones.</p></section>`;
+};
+vistas.instalar.despues = () => { $('#instalarYa')?.addEventListener('click', async () => { eventoInstalar.prompt(); await eventoInstalar.userChoice; eventoInstalar = null; irA(); }); };
+
+// ---------- navegación ----------
+async function irA() {
+  const [ruta, q] = (location.hash.slice(2) || 'inicio').split('?');
+  const [nombre, ...resto] = ruta.split('/');
+  const vista = vistas[nombre] || vistas.inicio;
+  const arg = nombre === 'paciente' ? resto.join('/') : q;
+  const y = irA.ultima === location.hash ? scrollY : 0;
+  principal.innerHTML = await vista(arg);
+  await vista.despues?.(arg);
+  irA.ultima = location.hash;
+  scrollTo(0, y);
+  const seccion = { paciente: 'pacientes', servicios: 'mas', centro: 'mas', copia: 'mas', seguridad: 'mas', instalar: 'mas' }[nombre] || nombre;
+  $$('.barra-inferior a').forEach((a) => a.classList.toggle('activo', a.dataset.sec === seccion));
+}
+window.addEventListener('hashchange', irA);
+
+(async function iniciar() {
+  await cargarServicios();
+  await pedirPin();
+  await irA();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+})();
