@@ -18,10 +18,9 @@ button { font: inherit; color: inherit; }
 input, select, textarea { font: inherit; font-size: 16px; color: var(--gris-osc); }
 
 /* barras */
-.barra-superior { position: sticky; top: 0; z-index: 10; background: rgba(255, 248, 243, .92); backdrop-filter: blur(10px); padding: calc(env(safe-area-inset-top, 0px) + 10px) 18px 10px; border-bottom: 1px solid var(--linea); }
+.barra-superior { position: sticky; top: 0; z-index: 10; background: rgba(255, 248, 243, .92); backdrop-filter: blur(10px); padding: calc(env(safe-area-inset-top, 0px) + 6px) 16px 6px; border-bottom: 1px solid var(--linea); }
 .marca { display: flex; align-items: center; gap: 8px; color: var(--gris); font-size: 1.15rem; }
-.marca img { width: 30px; height: 30px; border-radius: 9px; }
-.marca b { color: var(--naranja); font-weight: 800; }
+.marca img { height: 46px; width: auto; display: block; }
 main { padding: 14px 16px calc(96px + var(--abajo)); max-width: 680px; margin: 0 auto; }
 .barra-inferior { position: fixed; bottom: 0; left: 0; right: 0; z-index: 10; display: flex; background: var(--blanco); border-top: 1px solid var(--linea); padding: 6px 4px calc(6px + var(--abajo)); }
 .barra-inferior a { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: .7rem; color: var(--gris-claro); padding: 4px 0; font-weight: 600; }
@@ -123,7 +122,7 @@ em.nuevo { font-style: normal; font-size: .68rem; background: var(--naranja); co
 .ident { display: flex; gap: 12px; align-items: center; }
 .ident h1 { margin: 0; font-size: 1.25rem; }
 .ident small { color: var(--gris-claro); }
-.pestanas { display: flex; gap: 6px; overflow-x: auto; margin: 12px -16px; padding: 2px 16px 6px; scrollbar-width: none; position: sticky; top: 51px; background: var(--durazno); z-index: 5; }
+.pestanas { display: flex; gap: 6px; overflow-x: auto; margin: 12px -16px; padding: 2px 16px 6px; scrollbar-width: none; position: sticky; top: 59px; background: var(--durazno); z-index: 5; }
 .pestanas::-webkit-scrollbar { display: none; }
 .pestanas a { flex: none; padding: 8px 14px; border-radius: 99px; background: var(--blanco); color: var(--gris); font-weight: 650; font-size: .9rem; box-shadow: var(--sombra); }
 .pestanas a.activa { background: var(--gris-osc); color: #fff; }

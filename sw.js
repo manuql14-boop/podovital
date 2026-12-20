@@ -1,6 +1,6 @@
 // Guarda la app en el celular para que abra sin internet. Los datos no pasan por aquí.
-const VERSION = 'podovital-v2';
-const ARCHIVOS = ['./', 'index.html', 'estilos.css', 'app.js', 'db.js', 'logica.js', 'podograma.js', 'manifest.webmanifest', 'logo.png', 'icono-192.png', 'icono-512.png'];
+const VERSION = 'podovital-v3';
+const ARCHIVOS = ['./', 'index.html', 'estilos.css', 'app.js', 'db.js', 'logica.js', 'podograma.js', 'excel.js', 'cabecera.png', 'manifest.webmanifest', 'logo.png', 'icono-192.png', 'icono-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(ARCHIVOS)).then(() => self.skipWaiting()));

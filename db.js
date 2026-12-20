@@ -58,7 +58,20 @@ export async function exportar() {
     if (t === 'fotos') for (const f of filas) f.blob = await aTexto(f.blob);
     datos.tablas[t] = filas;
   }
-  return new Blob([JSON.stringify(datos)], { type: 'application/json' });
+  const json = new Blob([JSON.stringify(datos)], { type: 'application/json' });
+  if (typeof CompressionStream === 'undefined') return json;
+  // Comprimida con gzip: ocupa mucho menos
+  return new Response(json.stream().pipeThrough(new CompressionStream('gzip'))).blob().then((b) => new Blob([b], { type: 'application/gzip' }));
+}
+
+// Lee una copia, comprimida o no
+export async function leerCopia(archivo) {
+  const cab = new Uint8Array(await archivo.slice(0, 2).arrayBuffer());
+  if (cab[0] === 0x1f && cab[1] === 0x8b) {
+    if (typeof DecompressionStream === 'undefined') throw new Error('Este navegador no puede abrir copias comprimidas. Actualiza Chrome o Safari.');
+    return new Response(archivo.stream().pipeThrough(new DecompressionStream('gzip'))).text();
+  }
+  return archivo.text();
 }
 
 export async function hayPacientes() { return (await todos('pacientes')).length > 0; }

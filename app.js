@@ -1,6 +1,7 @@
 import * as db from './db.js';
 import { riesgoIWGDF, FUENTE_IWGDF, RIESGOS, cent, soles, saldo, hoy, sumarDias, sumarMeses, edad, enlaceWhatsApp, estadoPaquete } from './logica.js';
 import { HALLAZGOS, hallazgo, dibujar, puntoDelToque } from './podograma.js';
+import { libro } from './excel.js';
 
 // ---------- utilidades de pantalla ----------
 const $ = (s, r = document) => r.querySelector(s);
@@ -644,13 +645,16 @@ PEST.fotos.despues = (p) => {
     if (r && confirm('¿Borrar esta foto del celular? No se puede recuperar salvo desde una copia.')) { await db.borrar('fotos', fig.dataset.foto); irA(); }
   }));
 };
-async function reducirImagen(archivo, max = 1600) {
-  const bmp = await createImageBitmap(archivo);
+// Fotos livianas: máximo 1280 px y WebP (o JPEG si el celular no lo admite). Unos 100-200 KB por foto.
+async function reducirImagen(archivo, max = 1280) {
+  const bmp = await createImageBitmap(archivo, { imageOrientation: 'from-image' });
   const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
   const c = document.createElement('canvas');
   c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
   c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
-  return new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.82));
+  const webp = await new Promise((ok) => c.toBlob(ok, 'image/webp', 0.72));
+  if (webp?.type === 'image/webp') return webp;
+  return new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.72));
 }
 
 // ----- cuenta del paciente -----
@@ -824,7 +828,7 @@ vistas.mas = async () => {
     <nav class="menu">
       <a href="#/servicios"><b>Servicios y precios</b><small>Lo que ofreces, duración, paquetes</small></a>
       <a href="#/centro"><b>Datos del centro</b><small>Especialista, colegiatura, dirección</small></a>
-      <a href="#/copia"><b>Copia de seguridad</b><small>Guardar o recuperar todos los datos</small></a>
+      <a href="#/copia"><b>Copia y Excel</b><small>Guardar, recuperar o exportar los datos</small></a>
       <a href="#/seguridad"><b>Bloqueo con PIN</b><small>Pide un código al abrir</small></a>
       ${instalada ? '' : '<a href="#/instalar"><b>Instalar en el celular</b><small>Ícono en la pantalla de inicio</small></a>'}
     </nav>
@@ -865,35 +869,69 @@ vistas.centro = async () => {
 };
 vistas.centro.despues = () => { $('#formCentro').onsubmit = async (e) => { e.preventDefault(); await db.ajuste('centro', leer(e.target)); aviso('Datos guardados'); }; };
 
+async function crearExcel() {
+  const T = {};
+  for (const t of ['pacientes', 'citas', 'atenciones', 'evaluaciones', 'pagos', 'cargos', 'gastos', 'paquetes']) T[t] = await db.todos(t);
+  const nom = Object.fromEntries(T.pacientes.map((p) => [p.id, p.nombre]));
+  const si = (v) => (v ? 'Sí' : '');
+  const S = (c) => c / 100;
+  const orden = (l) => l.sort((a, b) => (a.fecha || '').localeCompare(b.fecha || '') || (a.hora || '').localeCompare(b.hora || ''));
+  const lista = (v) => (Array.isArray(v) ? v.join(', ') : v || '');
+  const lado = (v = {}) => [lista(v.unas), lista(v.piel), lista(v.deform), v.mono === 'alterado' ? 'No siente' : v.mono === 'normal' ? 'Siente' : '', v.pedio || '', v.tibial || '', v.tipo || ''];
+  const encLado = (l) => ['Uñas', 'Piel', 'Deformidades', 'Monofilamento', 'Pulso pedio', 'Pulso tibial', 'Tipo de pie'].map((x) => `${x} ${l}`);
+  return libro([
+    { nombre: 'Pacientes', filas: [['Nombre', 'DNI', 'Celular', 'Nacimiento', 'Edad', 'Sexo', 'Dirección', 'Ocupación', 'Calzado', 'Actividad física', 'Diabetes', 'Tipo diabetes', 'Hipertensión', 'Anticoagulantes', 'Circulatorio', 'Alergias', 'Medicación', 'Otros antecedentes', 'Nota', 'Registrado'],
+      ...T.pacientes.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')).map((p) => { const a = p.antecedentes || {}; return [p.nombre, p.dni || '', p.celular || '', p.nacimiento || '', edad(p.nacimiento) ?? '', p.sexo || '', p.direccion || '', p.ocupacion || '', p.calzado || '', p.deporte || '', si(a.diabetes), a.tipoDiabetes || '', si(a.hta), si(a.anticoagulantes), si(a.circulacion), a.alergias || '', a.medicacion || '', a.otros || '', p.nota || '', (p.creado || '').slice(0, 10)]; })] },
+    { nombre: 'Citas', filas: [['Fecha', 'Hora', 'Paciente', 'Servicio', 'Motivo', 'Estado', 'Recordatorio enviado'], ...orden(T.citas).map((c) => [c.fecha, c.hora, nom[c.pacienteId] || '', nombreServicio(c.servicioId), c.motivo || '', ESTADOS[c.estado] || c.estado, c.avisado ? 'Sí' : ''])] },
+    { nombre: 'Atenciones', filas: [['Fecha', 'Paciente', 'Servicio', 'Sesión', 'Motivo', 'Procedimiento', 'Indicaciones', 'Próximo control', 'Correcciones'], ...orden(T.atenciones).map((a) => [a.fecha, nom[a.pacienteId] || '', nombreServicio(a.servicioId), a.sesion || '', a.motivo || '', a.procedimiento || '', a.indicaciones || '', a.proximoControl || '', (a.correcciones || []).map((c) => `${c.fecha}: ${c.texto}`).join(' | ')])] },
+    { nombre: 'Evaluaciones', filas: [['Fecha', 'Paciente', 'Motivo', 'Riesgo pie diabético (IWGDF 2023)', 'Hallazgos del podograma', ...encLado('der.'), ...encLado('izq.'), 'Pisada', 'Biomecánica', 'Impresión y plan'],
+      ...orden(T.evaluaciones).map((e) => [e.fecha, nom[e.pacienteId] || '', e.motivo || '', e.riesgo != null ? RIESGOS[e.riesgo].nombre : '', (e.marcas || []).map((m, i) => `${i + 1}. ${hallazgo(m.tipo).nombre} (${m.pie === 'der' ? 'D' : 'I'})`).join('; '), ...lado(e.der), ...lado(e.izq), e.pisada || '', e.biomecanica || '', e.diagnostico || ''])] },
+    { nombre: 'Pagos', filas: [['Fecha', 'Paciente', 'Concepto', 'Medio', 'Monto (S/)'], ...orden(T.pagos).map((p) => [p.fecha, nom[p.pacienteId] || '', p.concepto || '', p.medio || '', S(p.monto)])] },
+    { nombre: 'Cargos', filas: [['Fecha', 'Paciente', 'Concepto', 'Monto (S/)'], ...orden(T.cargos).map((c) => [c.fecha, nom[c.pacienteId] || '', c.concepto || '', S(c.monto)])] },
+    { nombre: 'Saldos', filas: [['Paciente', 'Cargos (S/)', 'Pagos (S/)', 'Debe (S/)'], ...T.pacientes.map((p) => { const c = T.cargos.filter((x) => x.pacienteId === p.id), g = T.pagos.filter((x) => x.pacienteId === p.id); return [p.nombre, S(c.reduce((s, x) => s + x.monto, 0)), S(g.reduce((s, x) => s + x.monto, 0)), S(saldo(c, g))]; }).filter((f) => f[1] || f[2])] },
+    { nombre: 'Paquetes', filas: [['Inicio', 'Paciente', 'Tratamiento', 'Sesiones', 'Hechas', 'Precio (S/)', 'Estado'], ...orden(T.paquetes.map((q) => ({ ...q, fecha: q.inicio }))).map((q) => [q.inicio, nom[q.pacienteId] || '', q.nombre, q.sesiones, T.atenciones.filter((a) => a.paqueteId === q.id).length, S(q.precio || 0), q.estado === 'terminado' ? 'Terminado' : 'En curso'])] },
+    { nombre: 'Gastos', filas: [['Fecha', 'Concepto', 'Medio', 'Monto (S/)'], ...orden(T.gastos).map((g) => [g.fecha, g.concepto, g.medio || '', S(g.monto)])] },
+  ]);
+}
+const mb = (b) => (b / 1048576).toLocaleString('es-PE', { maximumFractionDigits: 1 }) + ' MB';
+function descargar(blob, nombre) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = nombre; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
 vistas.copia = async () => {
   const ultima = await db.ajuste('ultimaCopia');
-  const n = (await db.todos('pacientes')).length;
-  return `<a href="#/mas" class="volver">‹ Más</a><h1>Copia de seguridad</h1>
-    <section class="bloque"><p>Todo (pacientes, historias, fotos, agenda y caja) vive solo en este celular. Si se pierde, se roba o se borra el navegador, sin copia se pierde todo.</p>
-    <p><b>Última copia:</b> ${ultima ? fechaCorta(ultima.slice(0, 10)) : 'nunca'} · ${n} pacientes</p>
+  const [pacientes, fotos] = await Promise.all([db.todos('pacientes'), db.todos('fotos')]);
+  const pesoFotos = fotos.reduce((s, f) => s + (f.blob?.size || 0), 0);
+  const est = await navigator.storage?.estimate?.().catch(() => null);
+  return `<a href="#/mas" class="volver">‹ Más</a><h1>Copia y exportar</h1>
+    <section class="bloque"><h2>Copia de seguridad</h2>
+    <p>Todo (pacientes, historias, fotos, agenda y caja) vive solo en este celular. Si se pierde, se roba o se borra el navegador, sin copia se pierde todo.</p>
+    <p><b>Última copia:</b> ${ultima ? fechaCorta(ultima.slice(0, 10)) : 'nunca'} · ${pacientes.length} pacientes</p>
     <button class="btn primario ancho" id="exportar">Guardar copia ahora</button>
-    <p class="ayuda">Envíala a tu Google Drive o a tu correo (no a un chat de WhatsApp compartido). Contiene datos de salud: guárdala en un lugar privado. Lo ideal: una copia cada semana.</p></section>
+    <p class="ayuda">Se guarda comprimida en <b>Descargas</b>. Súbela a tu Google Drive o envíala a tu correo (no a un chat compartido): tiene datos de salud. Lo ideal: una copia cada semana.</p></section>
+    <section class="bloque"><h2>Exportar a Excel</h2>
+    <p class="ayuda">Un archivo con una hoja por tema: pacientes, citas, atenciones, evaluaciones, pagos, cargos, saldos, paquetes y gastos. Sirve para revisar o imprimir; para recuperar datos usa la copia de seguridad.</p>
+    <button class="btn ancho" id="excel">Descargar Excel</button></section>
+    <section class="bloque"><h2>Espacio usado</h2>
+    <p>${est?.usage ? `La app ocupa <b>${mb(est.usage)}</b> en este celular.` : ''} ${fotos.length} fotos (${mb(pesoFotos)}). Las fotos se reducen y comprimen al guardarlas; el texto casi no ocupa.</p></section>
     <section class="bloque"><h2>Recuperar una copia</h2><p class="ayuda">Úsalo en un celular nuevo o si se borraron los datos.</p>
-    <label class="btn ancho">Elegir archivo de copia<input type="file" accept=".json,application/json" id="importar" hidden></label></section>`;
+    <label class="btn ancho">Elegir archivo de copia<input type="file" id="importar" hidden></label></section>`;
 };
 vistas.copia.despues = () => {
   $('#exportar').onclick = async () => {
     const blob = await db.exportar();
-    const nombre = `PodoVital-copia-${hoy()}.json`;
-    const archivo = new File([blob], nombre, { type: 'application/json' });
-    let hecho = false;
-    if (navigator.canShare?.({ files: [archivo] })) {
-      try { await navigator.share({ files: [archivo], title: nombre }); hecho = true; } catch (e) { if (e.name === 'AbortError') return; }
-    }
-    if (!hecho) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nombre; a.click(); }
+    const comprimida = blob.type === 'application/gzip';
+    descargar(blob, `PodoVital-copia-${hoy()}.${comprimida ? 'podovital' : 'json'}`);
     await db.ajuste('ultimaCopia', new Date().toISOString());
-    aviso('Copia lista'); irA();
+    aviso(`Copia guardada en Descargas (${mb(blob.size)})`); setTimeout(irA, 600);
   };
+  $('#excel').onclick = async () => { descargar(await crearExcel(), `PodoVital-${hoy()}.xlsx`); aviso('Excel guardado en Descargas'); };
   $('#importar').onchange = async (e) => {
     const f = e.target.files[0];
     if (!f) return;
-    const txt = await f.text();
     try {
+      const txt = await db.leerCopia(f);
       let n;
       try { n = await db.importar(txt); } catch (err) {
         if (!/reemplazar/.test(err.message)) throw err;
@@ -948,11 +986,13 @@ document.addEventListener('visibilitychange', () => {
 
 vistas.instalar = async () => {
   const ios = /iphone|ipad/i.test(navigator.userAgent);
-  return `<a href="#/mas" class="volver">‹ Más</a><h1>Instalar en el celular</h1><section class="bloque">
-    ${eventoInstalar ? '<button class="btn primario ancho" id="instalarYa">Instalar PodoVital</button>' : ''}
-    ${ios ? '<ol><li>Abre esta página en <b>Safari</b>.</li><li>Toca el botón <b>Compartir</b> (cuadrado con flecha).</li><li>Elige <b>Agregar a inicio</b>.</li></ol>'
-      : '<ol><li>Abre esta página en <b>Chrome</b>.</li><li>Toca los <b>tres puntos</b> arriba a la derecha.</li><li>Elige <b>Instalar app</b> o <b>Agregar a la pantalla principal</b>.</li></ol>'}
-    <p class="ayuda">Queda como una app con su ícono, funciona sin internet y no ocupa la tienda de aplicaciones.</p></section>`;
+  const android = `<h2>En Android</h2><ol><li>Abre <b>manuql14-boop.github.io/podovital</b> en <b>Chrome</b>.</li><li>Toca los <b>tres puntos ⋮</b> arriba a la derecha.</li><li>Elige <b>Instalar app</b> (o <b>Agregar a la pantalla principal</b>) y confirma.</li><li>Busca el ícono de PodoVital en tu pantalla de inicio.</li></ol>`;
+  const iphone = `<h2>En iPhone</h2><ol><li>Abre <b>manuql14-boop.github.io/podovital</b> en <b>Safari</b> (no en Chrome).</li><li>Toca <b>Compartir</b> (el cuadrado con la flecha hacia arriba).</li><li>Baja y elige <b>Agregar a inicio</b> → <b>Agregar</b>.</li></ol>`;
+  return `<a href="#/mas" class="volver">‹ Más</a><h1>Instalar en el celular</h1>
+    ${eventoInstalar ? '<button class="btn primario ancho" id="instalarYa">Instalar PodoVital ahora</button>' : ''}
+    <section class="bloque">${ios ? iphone + android : android + iphone}</section>
+    <section class="bloque"><h2>Después de instalar</h2><ol><li>Abre PodoVital desde su ícono, siempre en el mismo celular.</li><li><b>Más → Datos del centro</b> y <b>Servicios y precios</b>.</li><li><b>Más → Bloqueo con PIN</b>.</li><li>Cada semana: <b>Más → Copia y Excel → Guardar copia ahora</b> y súbela a tu Drive.</li></ol>
+    <p class="ayuda">Funciona sin internet. No borres los datos de navegación de Chrome o Safari para este sitio: ahí están tus pacientes.</p></section>`;
 };
 vistas.instalar.despues = () => { $('#instalarYa')?.addEventListener('click', async () => { eventoInstalar.prompt(); await eventoInstalar.userChoice; eventoInstalar = null; irA(); }); };
 
