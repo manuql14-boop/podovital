@@ -1,8 +1,8 @@
 // Base de datos local en el celular (IndexedDB). Nada sale del teléfono.
 const NOMBRE = 'podovital';
-const VERSION = 2; // 2: tabla recetas
+const VERSION = 3; // 2: recetas. 3: productos y stock
 export const TABLAS = ['pacientes', 'citas', 'atenciones', 'evaluaciones', 'fotos', 'paquetes',
-  'cargos', 'pagos', 'gastos', 'servicios', 'consentimientos', 'recetas', 'ajustes'];
+  'cargos', 'pagos', 'gastos', 'servicios', 'consentimientos', 'recetas', 'productos', 'stock', 'ajustes'];
 
 let conexion;
 function abrir() {
@@ -14,7 +14,7 @@ function abrir() {
       for (const t of TABLAS) {
         if (db.objectStoreNames.contains(t)) continue;
         const s = db.createObjectStore(t, { keyPath: 'id' });
-        if (!['servicios', 'ajustes', 'gastos'].includes(t)) s.createIndex('pacienteId', 'pacienteId');
+        if (!['servicios', 'ajustes', 'gastos', 'productos', 'stock'].includes(t)) s.createIndex('pacienteId', 'pacienteId');
         if (t === 'citas') s.createIndex('fecha', 'fecha');
       }
     };

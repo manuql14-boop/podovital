@@ -30,6 +30,11 @@ export function leerMonto(v) {
 export const cent = (v) => leerMonto(v) ?? 0;
 export const soles = (c) => 'S/ ' + (c / 100).toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+// Inventario: lo que hay es la suma de los movimientos (entradas positivas, salidas negativas)
+export const existencias = (movs) => movs.reduce((o, m) => { o[m.productoId] = (o[m.productoId] || 0) + m.cantidad; return o; }, {});
+export const nivelStock = (hay, minimo = 2) => (hay <= 0 ? 'agotado' : hay <= minimo ? 'poco' : 'bien');
+export const entero = (v) => (/^\d{1,6}$/.test(String(v ?? '').trim()) ? Number(v) : null);
+
 // Reparte lo pagado entre los costos, del más antiguo al más nuevo. Devuelve los que faltan cobrar.
 export function pendientes(cargos, pagos) {
   let pagado = pagos.reduce((s, p) => s + (p.monto || 0), 0);

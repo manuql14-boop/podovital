@@ -12,6 +12,7 @@ const T = {
   lista: '<path d="M8.500 6.500H20M8.500 12H20M8.500 17.500H20M4 6.500h.01M4 12h.01M4 17.500h.01"/>', casa: '<path d="M4 20.500V9l8-5.500L20 9v11.500zM9.500 20.500v-6h5v6"/>',
   copia: '<path d="M12 3.500v11M7.500 10.500L12 15l4.500-4.500M4 16.500v2A2.500 2.500 0 0 0 6.500 21h11a2.500 2.500 0 0 0 2.500-2.500v-2"/>',
   candado: '<rect x="4.500" y="10.500" width="15" height="10.500" rx="3"/><path d="M8 10.500V7.500a4 4 0 0 1 8 0v3"/>', celular: '<rect x="6.500" y="2.500" width="11" height="19" rx="3"/><path d="M11 18.500h2"/>',
+  caja: '<path d="M4 8l8-4.500L20 8v8.500L12 21l-8-4.500z"/><path d="M4 8l8 4.500L20 8M12 12.500V21M8 5.800l8 4.500"/>',
   alerta: '<path d="M12 4l9 16H3zM12 10v4.500M12 17.300v.01"/>',
 };
 export const ic = (n) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${T[n]}</svg>`;

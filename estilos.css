@@ -191,6 +191,10 @@ em.nuevo { font-style: normal; font-size: .68rem; background: var(--naranja); co
 .saldo small { color: var(--gris-claro); font-weight: 600; }
 .saldo b { display: block; font: 850 2.3rem/1.2 var(--titulos); letter-spacing: -.03em; color: var(--verde); }
 .saldo.debe b { color: var(--rojo); }
+.globo { position: absolute; top: 2px; left: calc(50% + 8px); min-width: 17px; height: 17px; padding: 0 4px; border-radius: 99px; background: var(--rojo); color: #fff; font: 700 .68rem/17px var(--textos, inherit); text-align: center; }
+.barra-inferior a { position: relative; }
+.linea > div > .alerta { display: inline-block; margin-top: 4px; }
+.btn:disabled { opacity: .45; }
 .mov .alerta { display: inline-block; margin-top: 4px; }
 .vista-firma { display: block; max-width: 100%; max-height: 150px; margin: 0 auto 12px; background: #fff; border-radius: 10px; }
 .mov > span { font-weight: 750; white-space: nowrap; }

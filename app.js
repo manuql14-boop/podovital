@@ -1,5 +1,5 @@
 import * as db from './db.js';
-import { riesgoIWGDF, FUENTE_IWGDF, RIESGOS, cent, leerMonto, pendientes, soles, saldo, hoy, sumarDias, sumarMeses, edad, enlaceWhatsApp, estadoPaquete } from './logica.js';
+import { riesgoIWGDF, FUENTE_IWGDF, RIESGOS, cent, leerMonto, pendientes, existencias, nivelStock, entero, soles, saldo, hoy, sumarDias, sumarMeses, edad, enlaceWhatsApp, estadoPaquete } from './logica.js';
 import { HALLAZGOS, hallazgo, dibujar, puntoDelToque } from './podograma.js';
 import { libro } from './excel.js';
 import * as ia from './ia.js';
@@ -200,6 +200,7 @@ vistas.inicio = async () => {
   const ultimaCopia = await db.ajuste('ultimaCopia');
   const diasCopia = ultimaCopia ? Math.floor((Date.now() - new Date(ultimaCopia)) / 864e5) : null;
   const sinPrecio = servicios.filter((s) => !s.precio).length;
+  const reponer = (await inventario()).filter((x) => x.nivel !== 'bien');
   const h = new Date().getHours();
   const hechas = deHoy.filter((x) => x.estado === 'atendida').length;
   const sigue = deHoy.find((x) => ['pendiente', 'confirmada'].includes(x.estado));
@@ -216,6 +217,7 @@ vistas.inicio = async () => {
     </nav>
     ${pacientes.length && (diasCopia === null || diasCopia >= 7) ? `<a class="banda alerta-banda" href="#/copia">${diasCopia === null ? 'Aún no has guardado una copia de seguridad' : `Tu última copia es de hace ${diasCopia} días`}. Guárdala ahora: si pierdes el celular, se pierden los datos.</a>` : ''}
     ${sinPrecio ? `<a class="banda" href="#/servicios">Pon el precio de tus ${sinPrecio} servicios para que la caja calcule solo.</a>` : ''}
+    ${reponer.length ? `<section class="bloque"><header><h2>Productos por reponer</h2><a href="#/productos">Ver todos</a></header>${reponer.slice(0, 4).map(lineaProducto).join('')}${reponer.length > 4 ? `<p class="ayuda">Y ${reponer.length - 4} más.</p>` : ''}</section>` : ''}
     <div class="cifras"><a href="#/caja"><small>Cobrado hoy</small><b>${soles(cobrado)}</b></a><a href="#/caja?deudas" class="${porCobrar > 0 ? 'debe' : ''}"><small>Por cobrar</small><b>${soles(Math.max(0, porCobrar))}</b></a></div>
     <section class="bloque"><header><h2>Agenda de hoy</h2><a href="#/agenda">Ver agenda</a></header>
       ${deHoy.length ? deHoy.map((x) => tarjetaCita(x, porId[x.pacienteId])).join('') : '<p class="vacio">No hay citas para hoy.</p>'}
@@ -821,7 +823,7 @@ PEST.cuenta = async (p) => {
   const orden = (l) => l.sort((a, b) => b.fecha.localeCompare(a.fecha) || b.creado.localeCompare(a.creado));
   const estado = (c) => (!falta[c.id] ? '<span class="alerta agua">Pagado</span>' : `<span class="alerta ambar">${falta[c.id] < c.monto ? `Falta ${soles(falta[c.id])}` : 'Por cobrar'}</span>`);
   return `<div class="saldo ${s > 0 ? 'debe' : ''}"><small>${s > 0 ? 'Debe' : s < 0 ? 'Saldo a favor' : 'Al día'}</small><b>${soles(Math.abs(s))}</b></div>
-    <div class="acciones-rapidas"><button class="btn primario" id="cobrar">${s > 0 ? `Cobrar ${soles(s)}` : 'Registrar pago'}</button><button class="btn" id="cargo">Añadir costo</button></div>
+    <div class="acciones-rapidas"><button class="btn primario" id="cobrar">${s > 0 ? `Cobrar ${soles(s)}` : 'Registrar pago'}</button><button class="btn" id="cargo">Añadir costo</button><button class="btn" id="venderA">Vender producto</button></div>
     ${cargos.length + pagos.length ? '<p class="ayuda">Toca un costo o un pago para corregirlo o borrarlo.</p>' : ''}
     <section class="bloque"><h2>Costos</h2>${orden(cargos).map((c) => lineaMov({ ...c, tipo: 'cargo' }, `<div><b>${esc(c.concepto)}</b><small>${fechaCorta(c.fecha)}</small>${estado(c)}</div>`)).join('') || '<p class="vacio">Sin costos. Se añaden solos al guardar una atención con precio.</p>'}</section>
     <section class="bloque"><h2>Pagos recibidos</h2>${orden(pagos).map((x) => lineaMov({ ...x, tipo: 'pago' }, `<div><b>${esc(x.concepto)}</b><small>${fechaCorta(x.fecha)}${x.medio ? ', ' + esc(x.medio) : ''}</small></div>`)).join('') || '<p class="vacio">Sin pagos.</p>'}</section>`;
@@ -835,24 +837,29 @@ async function formMovimiento(ruta) {
   const [tabla, id] = ruta.split('/'), esPago = tabla === 'pagos', que = esPago ? 'pago' : 'costo';
   const m = await db.uno(tabla, id);
   if (!m) return;
+  const suelta = m.ventaId && !m.pacienteId, venta = m.ventaId && (!esPago || suelta); // al borrar se anula la venta entera
   const d = await hoja(esPago ? 'Pago' : 'Costo', `
     ${entrada('concepto', 'Concepto', m.concepto, 'required')}
     ${entrada('monto', 'Monto (S/)', aSoles(m.monto), 'inputmode="decimal" required')}
     ${esPago ? campo('Medio', `<select name="medio">${opciones(MEDIOS, m.medio)}</select>`) : ''}
     ${entrada('fecha', 'Fecha', m.fecha, 'type="date" required')}
     <button type="button" class="btn peligro ancho" id="borrarMov">Borrar este ${que}</button>
-    <p class="ayuda">${esPago ? 'Al borrarlo se descuenta de la caja y el paciente vuelve a deber ese monto.' : 'Al borrarlo baja la deuda del paciente. La atención de la historia clínica no se borra.'}</p>`, {
+    <p class="ayuda">${venta ? 'Es la venta de un producto: al borrarla se quita también su pago y el producto vuelve al inventario.' : esPago ? 'Al borrarlo se descuenta de la caja y el paciente vuelve a deber ese monto.' : 'Al borrarlo baja la deuda del paciente. La atención de la historia clínica no se borra.'}</p>`, {
     alAbrir: (f) => ($('#borrarMov', f).onclick = async () => {
       if (!confirm(`¿Borrar el ${que} de ${soles(m.monto)} (${m.concepto}, ${fechaCorta(m.fecha)})? No se puede deshacer.`)) return;
-      await db.borrar(tabla, m.id); f.cerrar(null); aviso(`${esPago ? 'Pago' : 'Costo'} borrado`); irA();
+      if (venta) await borrarVenta(m.ventaId); else await db.borrar(tabla, m.id);
+      f.cerrar(null); aviso(`${esPago ? 'Pago' : 'Costo'} borrado`); irA();
     }),
   });
   if (!d) return;
   await db.guardar(tabla, { ...m, concepto: d.concepto, monto: cent(d.monto), fecha: d.fecha, ...(esPago ? { medio: d.medio } : {}) });
+  // sin paciente no puede quedar deuda: el costo y el pago van iguales
+  if (suelta) for (const c of (await db.todos('cargos')).filter((x) => x.ventaId === m.ventaId)) await db.guardar('cargos', { ...c, concepto: d.concepto, monto: cent(d.monto), fecha: d.fecha });
   aviso('Corregido'); irA();
 }
 PEST.cuenta.despues = (p) => {
   $('#cobrar').onclick = () => cobrar(p.id);
+  $('#venderA').onclick = () => vender({ pacienteId: p.id });
   $$('[data-mov]').forEach((b) => (b.onclick = () => formMovimiento(b.dataset.mov)));
   $('#cargo').onclick = async () => {
     const d = await hoja('Añadir costo', `${campo('Servicio', `<select name="servicioId">${opcionesServicio('')}</select>`)}${entrada('concepto', 'Concepto', '', 'required')}${entrada('monto', 'Monto (S/)', '', 'inputmode="decimal" required')}${entrada('fecha', 'Fecha', hoy(), 'type="date"')}`, {
@@ -1283,7 +1290,7 @@ vistas.caja = async (q) => {
   const tIng = ing.reduce((s, x) => s + x.monto, 0), tGas = gas.reduce((s, x) => s + x.monto, 0);
   const porMedio = MEDIOS.map((m) => [m, ing.filter((x) => x.medio === m).reduce((s, x) => s + x.monto, 0)]).filter(([, v]) => v);
   const deudas = pacientes.map((p) => ({ p, s: saldo(cargos.filter((c) => c.pacienteId === p.id), pagos.filter((x) => x.pacienteId === p.id)) })).filter((x) => x.s > 0).sort((a, b) => b.s - a.s);
-  const movs = [...ing.map((x) => ({ ...x, tipo: 'ing', nombre: porId[x.pacienteId]?.nombre })), ...gas.map((x) => ({ ...x, tipo: 'gas' }))].sort((a, b) => b.fecha.localeCompare(a.fecha) || b.creado.localeCompare(a.creado));
+  const movs = [...ing.map((x) => ({ ...x, tipo: 'ing', nombre: x.pacienteId ? porId[x.pacienteId]?.nombre : 'Cliente sin registrar' })), ...gas.map((x) => ({ ...x, tipo: 'gas' }))].sort((a, b) => b.fecha.localeCompare(a.fecha) || b.creado.localeCompare(a.creado));
   const verDeudas = q === 'deudas';
   return `
     <div class="segmento"><button data-per="hoy" class="${periodoCaja === 'hoy' && !verDeudas ? 'activo' : ''}">Hoy</button><button data-per="mes" class="${periodoCaja === 'mes' && !verDeudas ? 'activo' : ''}">Este mes</button><a href="#/caja?deudas" class="${verDeudas ? 'activo' : ''}">Deudas</a></div>
@@ -1295,7 +1302,7 @@ vistas.caja = async (q) => {
       <div class="tarjeta naranja"><small>Neto</small><b>${soles(tIng - tGas)}</b></div>
     </div>
     ${porMedio.length ? `<div class="medios">${porMedio.map(([m, v]) => `<span><small>${m}</small>${soles(v)}</span>`).join('')}</div>` : ''}
-    <div class="acciones-rapidas"><button class="btn primario" id="cobrarCaja">Registrar pago</button><button class="btn" id="gasto">Registrar gasto</button></div>
+    <div class="acciones-rapidas"><button class="btn primario" id="cobrarCaja">Registrar pago</button><button class="btn" id="gasto">Registrar gasto</button><button class="btn" id="venderCaja">Vender producto</button></div>
     <section class="bloque"><header><h2>Movimientos</h2></header>
       ${movs.map((m) => `<button class="linea mov ${m.tipo === 'ing' ? 'pago' : 'cargo'}" ${m.tipo === 'gas' ? `data-gasto="${m.id}"` : `data-mov="pagos/${m.id}"`}><div><b>${esc(m.tipo === 'ing' ? m.nombre || 'Paciente' : m.concepto)}</b><small>${fechaCorta(m.fecha)} · ${m.medio || ''} ${m.tipo === 'ing' ? '· ' + esc(m.concepto) : '· gasto'}</small></div><span>${m.tipo === 'ing' ? '+' : '−'} ${soles(m.monto)}</span></button>`).join('') || '<p class="vacio">Sin movimientos.</p>'}
     </section>`}`;
@@ -1304,6 +1311,7 @@ vistas.caja.despues = () => {
   $$('[data-per]').forEach((b) => (b.onclick = () => { periodoCaja = b.dataset.per; location.hash = '#/caja'; irA(); }));
   $('#cobrarCaja')?.addEventListener('click', () => cobrar());
   $('#gasto')?.addEventListener('click', () => formGasto());
+  $('#venderCaja')?.addEventListener('click', () => vender());
   $$('[data-mov]').forEach((b) => (b.onclick = () => formMovimiento(b.dataset.mov)));
   $$('[data-gasto]').forEach((x) => (x.onclick = async () => formGasto(await db.uno('gastos', x.dataset.gasto))));
 };
@@ -1321,15 +1329,157 @@ async function formGasto(g = {}) {
   irA();
 }
 
+// ----- productos e inventario -----
+async function inventario() {
+  const [productos, movs] = await Promise.all([db.todos('productos'), db.todos('stock')]);
+  const hay = existencias(movs), peso = { agotado: 0, poco: 1, bien: 2 };
+  return productos.filter((x) => !x.oculto).map((x) => ({ ...x, hay: hay[x.id] || 0, nivel: nivelStock(hay[x.id] || 0, x.minimo) }))
+    .sort((a, b) => peso[a.nivel] - peso[b.nivel] || a.nombre.localeCompare(b.nombre, 'es'));
+}
+const textoStock = (x) => (x.nivel === 'agotado' ? 'Agotado' : x.nivel === 'poco' ? (x.hay === 1 ? 'Queda 1' : `Quedan ${x.hay}`) : `Hay ${x.hay}`);
+const fichaStock = (x) => `<span class="alerta ${{ agotado: 'rojo', poco: 'ambar', bien: 'agua' }[x.nivel]}">${textoStock(x)}</span>`;
+const lineaProducto = (x) => `<a class="linea" href="#/producto?${x.id}"><div><b>${esc(x.nombre)}</b>${fichaStock(x)}</div><span class="${x.precio ? '' : 'falta'}">${x.precio ? soles(x.precio) : 'Sin precio'}</span></a>`;
+// Número rojo en la pestaña Más con los productos por reponer
+async function marcarStock() {
+  const n = (await inventario()).filter((x) => x.nivel !== 'bien').length;
+  const a = $('.barra-inferior [data-sec=mas]');
+  $('.globo', a)?.remove();
+  if (n) a.insertAdjacentHTML('beforeend', `<i class="globo" aria-label="${n} productos por reponer">${n}</i>`);
+}
+async function avisarStock(id, listo) {
+  const x = (await inventario()).find((y) => y.id === id);
+  aviso(x && x.nivel !== 'bien' ? `${listo}. ${x.nombre}: ${textoStock(x).toLowerCase()}` : listo);
+}
+// Comprueba cantidades antes de cerrar el formulario; `revisar` devuelve el mensaje de error o nada
+const alValidar = (f, revisar) => f.addEventListener('submit', (e) => { const m = revisar(); if (m) { e.preventDefault(); e.stopImmediatePropagation(); aviso(m); } }, { capture: true });
+const cantidad = (etq, v = '', extra = '') => entrada('cantidad', etq, v, `inputmode="numeric" required autocomplete="off" ${extra}`);
+
+vistas.productos = async () => {
+  const l = await inventario(), bajos = l.filter((x) => x.nivel !== 'bien').length;
+  return `<a href="#/mas" class="volver">${ic('atras')}Más</a><h1>Productos</h1>
+    ${bajos ? `<p class="banda alerta-banda">${bajos === 1 ? 'Hay 1 producto' : `Hay ${bajos} productos`} por reponer.</p>` : ''}
+    <div class="acciones-rapidas"><button class="btn primario" id="nuevoProd">${ic('mas')}Añadir producto</button>${l.length ? '<button class="btn" id="venderProd">Vender</button>' : ''}</div>
+    ${l.length ? `<div class="lista">${l.map(lineaProducto).join('')}</div><p class="ayuda">Toca un producto para vender, anotar mercadería o corregir la cantidad.</p>` : `<div class="vacio-guia">${ic('caja')}<p>Añade lo que vendes o usas: cremas, plantillas, separadores. La app descuenta cada venta y te avisa cuando se acaba.</p></div>`}`;
+};
+vistas.productos.despues = () => {
+  $('#nuevoProd').onclick = () => formProducto({});
+  $('#venderProd')?.addEventListener('click', () => vender());
+};
+const TIPO_STOCK = { inicial: 'Cantidad inicial', compra: 'Llegó mercadería', venta: 'Venta', uso: 'Usado o perdido', ajuste: 'Conteo corregido', devolucion: 'Venta borrada' };
+vistas.producto = async (id) => {
+  const x = (await inventario()).find((y) => y.id === id);
+  if (!x) return '<a href="#/productos" class="volver">Productos</a><p class="vacio">Producto no encontrado.</p>';
+  const [movs, pacientes] = await Promise.all([db.todos('stock'), db.todos('pacientes')]);
+  const nom = Object.fromEntries(pacientes.map((p) => [p.id, p.nombre]));
+  const l = movs.filter((m) => m.productoId === id).sort((a, b) => b.creado.localeCompare(a.creado));
+  return `<a href="#/productos" class="volver">${ic('atras')}Productos</a><h1>${esc(x.nombre)}</h1>
+    <div class="saldo ${x.nivel === 'agotado' ? 'debe' : ''}"><small>En inventario</small><b>${x.hay}</b>${x.nivel === 'bien' ? '' : fichaStock(x)}</div>
+    <div class="acciones-rapidas"><button class="btn primario" id="vender" ${x.hay > 0 ? '' : 'disabled'}>Vender</button><button class="btn" id="compra">Llegó mercadería</button><button class="btn" id="uso" ${x.hay > 0 ? '' : 'disabled'}>Usado o perdido</button><button class="btn" id="conteo">Corregir cantidad</button></div>
+    <section class="bloque"><header><h2>Precio</h2><button class="enlace" id="editar">Editar</button></header><p><b>${x.precio ? soles(x.precio) : 'Sin precio'}</b></p><p class="ayuda">Te avisa cuando queden ${x.minimo} o menos.</p></section>
+    <section class="bloque"><h2>Movimientos</h2>${l.slice(0, 60).map((m) => `<div class="linea mov ${m.cantidad > 0 ? 'pago' : 'cargo'}"><div><b>${TIPO_STOCK[m.tipo]}</b><small>${esc([fechaCorta(m.fecha), nom[m.pacienteId], m.nota].filter(Boolean).join(', '))}</small></div><span>${m.cantidad > 0 ? '+' : m.cantidad < 0 ? '−' : ''} ${Math.abs(m.cantidad)}</span></div>`).join('') || '<p class="vacio">Sin movimientos.</p>'}</section>`;
+};
+vistas.producto.despues = async (id) => {
+  const x = (await inventario()).find((y) => y.id === id);
+  if (!x) return;
+  $('#vender').onclick = () => vender({ productoId: id });
+  $('#editar').onclick = () => formProducto(x);
+  const mover = async (tipo, n, d) => { await db.guardar('stock', { productoId: id, tipo, cantidad: n, fecha: d.fecha || hoy(), nota: d.nota || '' }); await avisarStock(id, 'Inventario actualizado'); irA(); };
+  $('#compra').onclick = async () => {
+    const d = await hoja('Llegó mercadería', `<p><b>${esc(x.nombre)}</b>, ${textoStock(x).toLowerCase()}</p>${cantidad('¿Cuántos llegaron?')}
+      <div class="fila2">${entrada('costo', 'Pagaste en total (S/)', '', 'inputmode="decimal"')}${campo('Medio', `<select name="medio">${opciones(MEDIOS)}</select>`)}</div>
+      <p class="ayuda">Si pones cuánto pagaste, se anota como gasto en la Caja. Déjalo vacío si ya lo registraste.</p>${entrada('fecha', 'Fecha', hoy(), 'type="date" required')}${entrada('nota', 'Nota (opcional)', '', 'placeholder="Proveedor, vencimiento…"')}`, { alAbrir: (f) => alValidar(f, () => !entero(f.elements.cantidad.value) && 'Escribe cuántos llegaron, con un número entero') });
+    if (!d) return;
+    if (cent(d.costo)) await db.guardar('gastos', { concepto: `Compra: ${x.nombre}`, monto: cent(d.costo), medio: d.medio, fecha: d.fecha });
+    await mover('compra', entero(d.cantidad), d);
+  };
+  $('#uso').onclick = async () => {
+    const d = await hoja('Usado o perdido', `<p><b>${esc(x.nombre)}</b>, ${textoStock(x).toLowerCase()}</p>${cantidad('¿Cuántos salieron?', 1)}${entrada('nota', 'Motivo', '', 'placeholder="Usado en una atención, vencido, roto…"')}<p class="ayuda">Descuenta del inventario sin cobrar nada.</p>`, {
+      alAbrir: (f) => alValidar(f, () => { const n = entero(f.elements.cantidad.value); return !n ? 'Escribe un número entero' : n > x.hay && `Solo hay ${x.hay}` }),
+    });
+    if (d) await mover('uso', -entero(d.cantidad), d);
+  };
+  $('#conteo').onclick = async () => {
+    const d = await hoja('Corregir cantidad', `<p>La app dice que hay <b>${x.hay}</b>. Cuenta lo que tienes de verdad.</p>${cantidad('Cantidad real', x.hay)}`, { alAbrir: (f) => alValidar(f, () => entero(f.elements.cantidad.value) == null && 'Escribe un número entero') });
+    if (d && entero(d.cantidad) !== x.hay) await mover('ajuste', entero(d.cantidad) - x.hay, d);
+  };
+};
+async function formProducto(x) {
+  const otros = (await inventario()).filter((y) => y.id !== x.id);
+  const d = await hoja(x.id ? 'Editar producto' : 'Nuevo producto', `
+    ${entrada('nombre', 'Nombre', x.nombre, 'required placeholder="Ej.: Crema para talones 60 g"')}
+    ${entrada('precio', 'Precio de venta (S/)', aSoles(x.precio), 'inputmode="decimal"')}
+    <div class="fila2">${x.id ? '' : cantidad('¿Cuántos tienes?')}${entrada('minimo', 'Avisar cuando queden', x.minimo ?? 2, 'inputmode="numeric" required')}</div>
+    ${x.id ? '<button type="button" class="enlace peligro-texto" id="quitarProd">Quitar de la lista</button>' : '<p class="ayuda">Lo que solo usas y no vendes puede ir sin precio.</p>'}`, {
+    alAbrir: (f) => {
+      alValidar(f, () => {
+        if (otros.some((y) => sinTildes(y.nombre).trim() === sinTildes(f.elements.nombre.value).trim())) return 'Ya tienes un producto con ese nombre';
+        if ([f.elements.cantidad, f.elements.minimo].some((c) => c?.value.trim() && entero(c.value) == null)) return 'Las cantidades van en números enteros';
+      });
+      $('#quitarProd', f)?.addEventListener('click', async () => {
+        if (!confirm(`¿Quitar «${x.nombre}» de la lista? Las ventas ya registradas no cambian.`)) return;
+        await db.guardar('productos', { ...(await db.uno('productos', x.id)), oculto: true }); f.cerrar(null); location.hash = '#/productos';
+      });
+    },
+  });
+  if (!d) return;
+  const p = await db.guardar('productos', { ...(x.id ? await db.uno('productos', x.id) : {}), nombre: d.nombre, precio: cent(d.precio), minimo: entero(d.minimo) });
+  if (!x.id && entero(d.cantidad)) await db.guardar('stock', { productoId: p.id, tipo: 'inicial', cantidad: entero(d.cantidad), fecha: hoy(), nota: '' });
+  aviso('Producto guardado'); irA();
+}
+// Una venta crea el costo, el pago si se cobró y la salida del inventario, unidos por `ventaId`
+async function vender({ productoId, pacienteId } = {}) {
+  const [l, pacientes] = [(await inventario()).filter((x) => x.hay > 0), await pacientesOrdenados()];
+  if (!l.length) { aviso('No hay productos en inventario. Añádelos en Más → Productos'); return; }
+  const prod = (f) => l.find((x) => x.id === f.elements.productoId.value);
+  const d = await hoja('Vender producto', `
+    ${campo('Producto', `<select name="productoId" required data-nombre="Producto">${opciones([['', '— Elegir —'], ...l.map((x) => [x.id, `${x.nombre} (${textoStock(x).toLowerCase()})`])], productoId)}</select>`)}
+    ${campo('Paciente', `<select name="pacienteId">${opciones([['', 'Cliente sin registrar'], ...pacientes.map((p) => [p.id, p.nombre])], pacienteId)}</select>`)}
+    <div class="fila2">${cantidad('Cantidad', 1)}${entrada('precio', 'Precio por unidad (S/)', '', 'inputmode="decimal" required')}</div>
+    <div class="fila2">${campo('Cobro', '<select name="cobro"><option value="si">Ya pagó</option><option value="no">Queda debiendo</option></select>')}${campo('Medio', `<select name="medio">${opciones(MEDIOS)}</select>`)}</div>
+    <p class="recordatorio" id="totalVenta"></p>`, {
+    boton: 'Registrar venta',
+    alAbrir: (f) => {
+      const total = () => { const n = entero(f.elements.cantidad.value) || 0; $('#totalVenta', f).innerHTML = `<b>Total: ${soles(n * cent(f.elements.precio.value))}</b>`; };
+      const elegir = () => { f.elements.precio.value = aSoles(prod(f)?.precio); total(); };
+      f.elements.productoId.onchange = elegir; f.addEventListener('input', total); elegir();
+      alValidar(f, () => {
+        const n = entero(f.elements.cantidad.value), x = prod(f);
+        if (x && !n) return 'Escribe la cantidad en números enteros';
+        if (x && n > x.hay) return `Solo ${x.hay === 1 ? 'queda' : 'quedan'} ${x.hay} en inventario`;
+        if (f.elements.cobro.value === 'no' && !f.elements.pacienteId.value) return 'Para dejar deuda, elige un paciente registrado';
+      });
+    },
+  });
+  if (!d) return;
+  const x = l.find((y) => y.id === d.productoId), n = entero(d.cantidad), ventaId = db.nuevoId();
+  const base = { pacienteId: d.pacienteId, fecha: hoy(), monto: n * cent(d.precio), concepto: n > 1 ? `${x.nombre} × ${n}` : x.nombre, ventaId };
+  if (d.pacienteId && await esRepetido('cargos', base)) return;
+  await db.guardar('stock', { productoId: x.id, tipo: 'venta', cantidad: -n, fecha: hoy(), pacienteId: d.pacienteId, nota: '', ventaId });
+  await db.guardar('cargos', { ...base });
+  if (d.cobro === 'si') await db.guardar('pagos', { ...base, medio: d.medio });
+  await avisarStock(x.id, 'Venta registrada'); irA();
+}
+// Borra la venta completa y devuelve el producto al inventario
+async function borrarVenta(ventaId) {
+  const de = async (t) => (await db.todos(t)).filter((x) => x.ventaId === ventaId);
+  for (const t of ['pagos', 'cargos']) for (const x of await de(t)) await db.borrar(t, x.id);
+  for (const s of await de('stock')) if (s.tipo === 'venta') {
+    await db.guardar('stock', { productoId: s.productoId, tipo: 'devolucion', cantidad: -s.cantidad, fecha: hoy(), pacienteId: s.pacienteId, nota: '' });
+    delete s.ventaId; await db.guardar('stock', s);
+  }
+}
+
 // ---------- más ----------
-const VERSION_APP = '11'; // igual que el número de VERSION en sw.js
+const VERSION_APP = '12'; // igual que el número de VERSION en sw.js
 let eventoInstalar = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); eventoInstalar = e; });
 vistas.mas = async () => {
   const instalada = matchMedia('(display-mode: standalone)').matches;
+  const porReponer = (await inventario()).filter((x) => x.nivel !== 'bien').length;
   return `<img class="logo-mas" src="logo.png" alt="PodoVital, podología y biomecánica">
     <nav class="menu">
       <a href="#/servicios">${ic('lista')}<span><b>Servicios y precios</b><small>Lo que ofreces, duración y paquetes</small></span></a>
+      <a href="#/productos">${ic('caja')}<span><b>Productos e inventario</b><small>${porReponer ? `<span class="alerta rojo">${porReponer} por reponer</span>` : 'Precios, ventas y cuánto queda'}</small></span></a>
       <a href="#/consentimientos">${ic('firma')}<span><b>Consentimientos</b><small>Procedimientos, riesgos y textos</small></span></a>
       <a href="#/modelo">${ic('cubo')}<span><b>Pie en 3D</b><small>Para explicarle al paciente</small></span></a>
       <a href="#/ia">${ic('chispa')}<span><b>Inteligencia artificial</b><small>Asistente con Gemini</small></span></a>
@@ -1404,8 +1554,10 @@ vistas.centro.despues = () => { $('#formCentro').onsubmit = async (e) => { e.pre
 
 async function crearExcel() {
   const T = {};
-  for (const t of ['pacientes', 'citas', 'atenciones', 'evaluaciones', 'pagos', 'cargos', 'gastos', 'paquetes', 'recetas']) T[t] = await db.todos(t);
+  for (const t of ['pacientes', 'citas', 'atenciones', 'evaluaciones', 'pagos', 'cargos', 'gastos', 'paquetes', 'recetas', 'productos', 'stock']) T[t] = await db.todos(t);
   const nom = Object.fromEntries(T.pacientes.map((p) => [p.id, p.nombre]));
+  nom[''] = 'Cliente sin registrar';
+  const hayProd = existencias(T.stock), prodNom = Object.fromEntries(T.productos.map((p) => [p.id, p.nombre]));
   const si = (v) => (v ? 'Sí' : '');
   const S = (c) => c / 100;
   const orden = (l) => l.sort((a, b) => (a.fecha || '').localeCompare(b.fecha || '') || (a.hora || '').localeCompare(b.hora || ''));
@@ -1424,6 +1576,8 @@ async function crearExcel() {
     { nombre: 'Cargos', filas: [['Fecha', 'Paciente', 'Concepto', 'Monto (S/)'], ...orden(T.cargos).map((c) => [c.fecha, nom[c.pacienteId] || '', c.concepto || '', S(c.monto)])] },
     { nombre: 'Saldos', filas: [['Paciente', 'Cargos (S/)', 'Pagos (S/)', 'Debe (S/)'], ...T.pacientes.map((p) => { const c = T.cargos.filter((x) => x.pacienteId === p.id), g = T.pagos.filter((x) => x.pacienteId === p.id); return [p.nombre, S(c.reduce((s, x) => s + x.monto, 0)), S(g.reduce((s, x) => s + x.monto, 0)), S(saldo(c, g))]; }).filter((f) => f[1] || f[2])] },
     { nombre: 'Paquetes', filas: [['Inicio', 'Paciente', 'Tratamiento', 'Sesiones', 'Hechas', 'Precio (S/)', 'Estado'], ...orden(T.paquetes.map((q) => ({ ...q, fecha: q.inicio }))).map((q) => [q.inicio, nom[q.pacienteId] || '', q.nombre, q.sesiones, T.atenciones.filter((a) => a.paqueteId === q.id).length, S(q.precio || 0), q.estado === 'terminado' ? 'Terminado' : 'En curso'])] },
+    { nombre: 'Productos', filas: [['Producto', 'Precio (S/)', 'Hay', 'Avisar en', 'Estado'], ...T.productos.filter((p) => !p.oculto).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')).map((p) => { const n = hayProd[p.id] || 0; return [p.nombre, S(p.precio || 0), n, p.minimo, { agotado: 'Agotado', poco: 'Por agotarse', bien: 'Bien' }[nivelStock(n, p.minimo)]]; })] },
+    { nombre: 'Inventario', filas: [['Fecha', 'Producto', 'Movimiento', 'Cantidad', 'Paciente', 'Nota'], ...orden(T.stock).map((m) => [m.fecha, prodNom[m.productoId] || '', TIPO_STOCK[m.tipo], m.cantidad, m.pacienteId ? nom[m.pacienteId] || '' : '', m.nota || ''])] },
     { nombre: 'Gastos', filas: [['Fecha', 'Concepto', 'Medio', 'Monto (S/)'], ...orden(T.gastos).map((g) => [g.fecha, g.concepto, g.medio || '', S(g.monto)])] },
   ]);
 }
@@ -1445,7 +1599,7 @@ vistas.copia = async () => {
     <button class="btn primario ancho" id="exportar">Guardar copia ahora</button>
     <p class="ayuda">Se guarda comprimida en <b>Descargas</b>. Súbela a tu Google Drive o envíala a tu correo (no a un chat compartido): tiene datos de salud. Lo ideal: una copia cada semana.</p></section>
     <section class="bloque"><h2>Exportar a Excel</h2>
-    <p class="ayuda">Un archivo con una hoja por tema: pacientes, citas, atenciones, evaluaciones, pagos, cargos, saldos, paquetes y gastos. Sirve para revisar o imprimir; para recuperar datos usa la copia de seguridad.</p>
+    <p class="ayuda">Un archivo con una hoja por tema: pacientes, citas, atenciones, evaluaciones, pagos, cargos, saldos, paquetes, recetas, productos, inventario y gastos. Sirve para revisar o imprimir; para recuperar datos usa la copia de seguridad.</p>
     <button class="btn ancho" id="excel">Descargar Excel</button></section>
     <section class="bloque"><h2>Espacio usado</h2>
     <p>${est?.usage ? `La app ocupa <b>${mb(est.usage)}</b> en este celular.` : ''} ${fotos.length} fotos (${mb(pesoFotos)}). Las fotos se reducen y comprimen al guardarlas; el texto casi no ocupa.</p></section>
@@ -1626,6 +1780,7 @@ async function contextoGeneral(alias, pacientes) {
   const l = [`Hoy es ${fechaLarga(f)} (${f}). Centro: ${c.nombre}, ${c.direccion}.`, '\nCITAS (desde hace 7 días hasta 30 días adelante):'];
   for (const x of citas.filter((x) => x.fecha >= sumarDias(f, -7) && x.fecha <= sumarDias(f, 30)).sort((a, b) => (a.fecha + a.hora).localeCompare(b.fecha + b.hora))) l.push(`${x.fecha} ${DIAS[aFecha(x.fecha).getDay()]} ${x.hora} · ${alias.de(x.pacienteId)} · ${nombreServicio(x.servicioId) || x.motivo || 'consulta'} · ${ESTADOS[x.estado]}${x.avisado ? ' · recordatorio enviado' : ''}`);
   l.push('\nCAJA:', `Cobrado hoy ${soles(sum(pagos.filter((x) => x.fecha === f)))}. Este mes: ingresos ${soles(sum(pagos.filter((x) => x.fecha.startsWith(mes))))} (${MEDIOS.map((m) => `${m} ${soles(sum(pagos.filter((x) => x.fecha.startsWith(mes) && x.medio === m)))}`).join(', ')}), gastos ${soles(sum(gastos.filter((x) => x.fecha.startsWith(mes))))}.`);
+  l.push('\nPRODUCTOS (lo que hay en inventario):', ...(await inventario()).map((x) => `${x.nombre}: ${x.hay}${x.nivel === 'agotado' ? ', agotado' : x.nivel === 'poco' ? ', por agotarse' : ''}, ${soles(x.precio || 0)}`));
   l.push('\nDEUDAS:');
   for (const p of pacientes) { const s = saldo(cargos.filter((x) => x.pacienteId === p.id), pagos.filter((x) => x.pacienteId === p.id)); if (s > 0) l.push(`${alias.de(p.id)} debe ${soles(s)}`); }
   l.push('\nPACIENTES (alertas, última atención, próximo control, paquetes):');
@@ -1727,8 +1882,9 @@ async function irA() {
   principal.innerHTML = await vista(arg);
   await vista.despues?.(arg);
   irA.ultima = location.hash;
+  marcarStock();
   scrollTo(0, y);
-  const seccion = { paciente: 'pacientes', servicios: 'mas', centro: 'mas', copia: 'mas', seguridad: 'mas', instalar: 'mas', ia: 'mas', consentimientos: 'mas', modelo: 'inicio' }[nombre] || nombre;
+  const seccion = { paciente: 'pacientes', servicios: 'mas', productos: 'mas', producto: 'mas', centro: 'mas', copia: 'mas', seguridad: 'mas', instalar: 'mas', ia: 'mas', consentimientos: 'mas', modelo: 'inicio' }[nombre] || nombre;
   $$('.barra-inferior a').forEach((a) => a.classList.toggle('activo', a.dataset.sec === seccion));
 }
 window.addEventListener('hashchange', irA);
