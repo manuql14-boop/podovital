@@ -31,7 +31,7 @@ export function lineas(t, ancho, tam, negrita) {
 }
 
 // logo: { datos: texto binario JPEG, w, h }. d: contenido ya listo para mostrar.
-export function hojaMembretada({ centro: c, logo, titulo, datos = [], continuacion = '', bloques = [], firma = true, anulada = false }) {
+export function hojaMembretada({ centro: c, logo, sello, titulo, datos = [], continuacion = '', bloques = [], firma = true, anulada = false }) {
   const paginas = []; let o, y;
   const texto = (t, x, yy, tam, { negrita = false, color = PIZARRA } = {}) => o.push(`BT ${color} rg /F${negrita ? 2 : 1} ${tam} Tf ${x.toFixed(2)} ${yy.toFixed(2)} Td ${lit(t)} Tj ET`);
   const recta = (x1, yy, x2, color, g) => o.push(`${color} RG ${g} w ${x1} ${yy.toFixed(2)} m ${x2} ${yy.toFixed(2)} l S`);
@@ -80,22 +80,28 @@ export function hojaMembretada({ centro: c, logo, titulo, datos = [], continuaci
     y -= 8;
   }
   if (firma) {
-    cabe(50); const yf = Math.min(y - 38, 92), x1 = ANCHO - M - 170;
-    recta(x1, yf, ANCHO - M, PIZARRA, 0.8);
+    cabe(50); const yf = sello ? 58 : Math.min(y - 38, 92), x1 = ANCHO - M - 170;
+    if (sello) {
+      // el sello ya trae su línea y su nombre; Multiply deja ver el fondo de la hoja
+      const e = Math.min(170 / sello.w, Math.min(96, y + 8 - yf) / sello.h), w = sello.w * e, h = sello.h * e;
+      o.push(`q /GS gs ${w.toFixed(2)} 0 0 ${h.toFixed(2)} ${(x1 + (170 - w) / 2).toFixed(2)} ${yf} cm /Sello Do Q`);
+    } else recta(x1, yf, ANCHO - M, PIZARRA, 0.8);
     const t = 'Firma y sello'; texto(t, x1 + (170 - medir(t, 9)) / 2, yf - 12, 9, { color: GRIS });
   }
   if (paginas.length > 1) paginas.forEach((p, i) => { o = p; const t = `Hoja ${i + 1} de ${paginas.length}`; texto(t, ANCHO - M - medir(t, 8), 46, 8, { color: GRIS }); });
 
   const obj = []; const mas = (s) => obj.push(s);
-  const base = logo ? 6 : 5;
+  const imagen = (m) => `<< /Type /XObject /Subtype /Image /Width ${m.w} /Height ${m.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${m.datos.length} >>\nstream\n${m.datos}\nendstream`;
+  const imagenes = [['Logo', logo], ['Sello', sello]].filter(([, m]) => m);
+  const base = 5 + imagenes.length;
   mas('<< /Type /Catalog /Pages 2 0 R /Lang (es-PE) >>');
   mas(`<< /Type /Pages /Count ${paginas.length} /Kids [${paginas.map((_, i) => `${base + i * 2} 0 R`).join(' ')}] >>`);
   mas('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
   mas('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
-  if (logo) mas(`<< /Type /XObject /Subtype /Image /Width ${logo.w} /Height ${logo.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${logo.datos.length} >>\nstream\n${logo.datos}\nendstream`);
+  imagenes.forEach(([, m]) => mas(imagen(m)));
   paginas.forEach((p, i) => {
     const s = p.join('\n');
-    mas(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${ANCHO} ${ALTO}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>${logo ? ' /XObject << /Logo 5 0 R >>' : ''} >> /Contents ${base + i * 2 + 1} 0 R >>`);
+    mas(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${ANCHO} ${ALTO}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /ExtGState << /GS << /Type /ExtGState /BM /Multiply >> >>${imagenes.length ? ` /XObject << ${imagenes.map(([n], j) => `/${n} ${5 + j} 0 R`).join(' ')} >>` : ''} >> /Contents ${base + i * 2 + 1} 0 R >>`);
     mas(`<< /Length ${s.length} >>\nstream\n${s}\nendstream`);
   });
   let f = '%PDF-1.4\n%\xe2\xe3\xcf\xd3\n'; const pos = [];

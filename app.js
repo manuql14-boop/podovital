@@ -1,5 +1,5 @@
 import * as db from './db.js';
-import { riesgoIWGDF, FUENTE_IWGDF, RIESGOS, cent, soles, saldo, hoy, sumarDias, sumarMeses, edad, enlaceWhatsApp, estadoPaquete } from './logica.js';
+import { riesgoIWGDF, FUENTE_IWGDF, RIESGOS, cent, leerMonto, pendientes, soles, saldo, hoy, sumarDias, sumarMeses, edad, enlaceWhatsApp, estadoPaquete } from './logica.js';
 import { HALLAZGOS, hallazgo, dibujar, puntoDelToque } from './podograma.js';
 import { libro } from './excel.js';
 import * as ia from './ia.js';
@@ -47,6 +47,8 @@ function hoja(titulo, cuerpo, { boton = 'Guardar', alAbrir, peligro } = {}) {
       e.preventDefault();
       const falta = $$('[required]', form).find((c) => !c.closest('[hidden]') && !c.value.trim());
       if (falta) { falta.focus(); aviso('Completa: ' + (falta.dataset.nombre || falta.name)); return; }
+      const malo = $$('[inputmode=decimal]', form).find((c) => !c.closest('[hidden]') && c.value.trim() && (leerMonto(c.value) == null || (c.required && !leerMonto(c.value))));
+      if (malo) { malo.focus(); aviso(`Revisa «${malo.dataset.nombre}»: escribe solo el número, por ejemplo 80 o 80.50`); return; }
       cerrar(leer(form));
     };
     form.cerrar = cerrar;
@@ -95,6 +97,28 @@ async function cargarServicios() {
 const servicio = (id) => servicios.find((s) => s.id === id);
 const nombreServicio = (id) => servicio(id)?.nombre || '';
 const opcionesServicio = (v, soloPaquetes) => opciones([['', '— Elegir —'], ...servicios.filter((s) => soloPaquetes == null || !!s.sesiones === soloPaquetes).map((s) => [s.id, s.nombre + (s.precio ? ' · ' + soles(s.precio) : '')])], v);
+// Firma y sello del profesional. Vive solo en este celular: nunca se publica con la app.
+const firmaProf = () => db.ajuste('firmaProf');
+async function limpiarFirma(archivo) {
+  const bmp = await createImageBitmap(archivo, { imageOrientation: 'from-image' });
+  const k = Math.min(1, 1200 / Math.max(bmp.width, bmp.height)), w = Math.round(bmp.width * k), h = Math.round(bmp.height * k);
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+  const x = cv.getContext('2d', { willReadFrequently: true }); x.fillStyle = '#fff'; x.fillRect(0, 0, w, h); x.drawImage(bmp, 0, 0, w, h);
+  const im = x.getImageData(0, 0, w, h), px = im.data, luz = new Uint8Array(w * h), cuenta = new Uint32Array(256);
+  for (let i = 0; i < luz.length; i++) cuenta[(luz[i] = (px[i * 4] * 3 + px[i * 4 + 1] * 6 + px[i * 4 + 2]) / 10)]++;
+  let papel = 255; for (let n = 0; papel > 0 && (n += cuenta[papel]) < luz.length / 2; ) papel--; // el tono más común es el papel
+  let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let i = 0; i < luz.length; i++) {
+    const a = Math.max(0, Math.min(1, (papel - 22 - luz[i]) / 70));
+    px[i * 4 + 3] = a * 255;
+    if (a > 0.3) { const cx = i % w, cy = (i / w) | 0; if (cx < x0) x0 = cx; if (cx > x1) x1 = cx; if (cy < y0) y0 = cy; if (cy > y1) y1 = cy; }
+  }
+  if (x1 - x0 < 20 || y1 - y0 < 10) throw new Error('No se distingue la firma. Usa tinta oscura sobre papel blanco.');
+  x.putImageData(im, 0, 0);
+  const m = 6, r = document.createElement('canvas'); r.width = x1 - x0 + 2 * m; r.height = y1 - y0 + 2 * m;
+  r.getContext('2d').drawImage(cv, m - x0, m - y0);
+  return r.toDataURL('image/png');
+}
 const centro = async () => ({ nombre: 'PodoVital', especialista: '', colegiatura: '', direccion: 'Av. Luzuriaga 571, 2do Piso', telefono: '963 081 988', ...(await db.ajuste('centro')) });
 
 async function pedirPersistencia() {
@@ -693,6 +717,8 @@ async function formAtencion(p, { cita } = {}) {
     ${entrada('proximoControl', 'Próximo control', '', 'type="date"')}
     <h3>Cobro</h3>
     <div class="fila2">${entrada('pago', 'Pagó ahora (S/)', '', 'inputmode="decimal"')}${campo('Medio', `<select name="medio">${opciones(MEDIOS)}</select>`)}</div>
+    <button type="button" class="enlace" id="pagoTodo" hidden></button>
+    <p class="ayuda" id="notaCobro"></p>
   `, {
     alAbrir: (f) => {
       const ajustar = () => {
@@ -703,11 +729,19 @@ async function formAtencion(p, { cita } = {}) {
         if (s && !f.elements.precio.dataset.tocado) f.elements.precio.value = s.precio ? (s.precio / 100).toFixed(2) : '';
         if (s?.sesiones && s.intervaloDias && !f.elements.proximoControl.dataset.tocado) f.elements.proximoControl.value = sumarDias(f.elements.fecha.value, s.intervaloDias);
       };
+      const cobro = () => {
+        const enPaq = f.elements.paqueteId?.value, precio = enPaq ? 0 : cent(f.elements.precio.value), pago = cent(f.elements.pago.value);
+        $('#pagoTodo', f).hidden = !precio || pago === precio;
+        $('#pagoTodo', f).textContent = `Pagó todo: ${soles(precio)}`;
+        $('#notaCobro', f).textContent = enPaq ? 'El costo del paquete ya está en Pagos. Anota aquí solo si paga algo hoy.' : !precio ? 'Sin precio: no se añadirá ningún costo en Pagos.' : pago >= precio ? 'Quedará pagado.' : `En Pagos quedarán ${soles(precio - pago)} por cobrar.`;
+      };
+      f.addEventListener('input', cobro); f.addEventListener('change', () => setTimeout(cobro));
+      $('#pagoTodo', f).onclick = () => { f.elements.pago.value = aSoles(cent(f.elements.precio.value)); cobro(); };
       f.elements.precio.oninput = () => (f.elements.precio.dataset.tocado = 1);
       f.elements.proximoControl.oninput = () => (f.elements.proximoControl.dataset.tocado = 1);
       f.elements.servicioId.onchange = ajustar;
       f.elements.paqueteId && (f.elements.paqueteId.onchange = ajustar);
-      ajustar();
+      ajustar(); cobro();
       $('#ordenarIA', f).onclick = () => ordenarNota(f, p);
     },
   });
@@ -725,8 +759,10 @@ async function formAtencion(p, { cita } = {}) {
     paqueteId = q.id; sesion = 1;
   }
   const at = await db.guardar('atenciones', { pacienteId: p.id, fecha: d.fecha, servicioId, paqueteId, sesion, motivo: d.motivo, dolor: d.dolor ?? '', hallazgos: d.hallazgos, valoracion: d.valoracion, procedimiento: d.procedimiento, indicaciones: d.indicaciones, proximoControl: d.proximoControl, citaId: cita?.id });
-  if (!d.paqueteId && cent(d.precio)) await db.guardar('cargos', { pacienteId: p.id, fecha: d.fecha, monto: cent(d.precio), concepto: s?.nombre || 'Atención', atencionId: at.id });
-  if (cent(d.pago)) await db.guardar('pagos', { pacienteId: p.id, fecha: d.fecha, monto: cent(d.pago), medio: d.medio, concepto: s?.nombre || nombreServicio(servicioId) || 'Atención' });
+  const costo = { pacienteId: p.id, fecha: d.fecha, monto: cent(d.precio), concepto: s?.nombre || 'Atención', atencionId: at.id };
+  if (!d.paqueteId && costo.monto && !(await esRepetido('cargos', costo))) await db.guardar('cargos', costo);
+  const pago = { pacienteId: p.id, fecha: d.fecha, monto: cent(d.pago), medio: d.medio, concepto: s?.nombre || nombreServicio(servicioId) || 'Atención', atencionId: at.id };
+  if (pago.monto && !(await esRepetido('pagos', pago))) await db.guardar('pagos', pago);
   if (cita) { cita.estado = 'atendida'; await db.guardar('citas', cita); }
   pedirPersistencia();
   aviso('Atención guardada');
@@ -776,22 +812,56 @@ async function reducirImagen(archivo, max = 1280) {
 }
 
 // ----- cuenta del paciente -----
+const aSoles = (c) => (c ? (c / 100).toFixed(2) : '');
+const lineaMov = (m, detalle) => `<button class="linea mov ${m.tipo}" data-mov="${m.tipo === 'pago' ? 'pagos' : 'cargos'}/${m.id}">${detalle}<span>${soles(m.monto)}</span></button>`;
 PEST.cuenta = async (p) => {
   const [cargos, pagos] = await Promise.all([db.dePaciente('cargos', p.id), db.dePaciente('pagos', p.id)]);
   const s = saldo(cargos, pagos);
-  const movs = [...cargos.map((c) => ({ ...c, tipo: 'cargo' })), ...pagos.map((x) => ({ ...x, tipo: 'pago' }))].sort((a, b) => b.fecha.localeCompare(a.fecha) || b.creado.localeCompare(a.creado));
+  const falta = Object.fromEntries(pendientes(cargos, pagos).map((c) => [c.id, c.falta]));
+  const orden = (l) => l.sort((a, b) => b.fecha.localeCompare(a.fecha) || b.creado.localeCompare(a.creado));
+  const estado = (c) => (!falta[c.id] ? '<span class="alerta agua">Pagado</span>' : `<span class="alerta ambar">${falta[c.id] < c.monto ? `Falta ${soles(falta[c.id])}` : 'Por cobrar'}</span>`);
   return `<div class="saldo ${s > 0 ? 'debe' : ''}"><small>${s > 0 ? 'Debe' : s < 0 ? 'Saldo a favor' : 'Al día'}</small><b>${soles(Math.abs(s))}</b></div>
-    <div class="acciones-rapidas"><button class="btn primario" id="cobrar">Registrar pago</button><button class="btn" id="cargo">Añadir cargo</button></div>
-    ${movs.map((m) => `<div class="linea mov ${m.tipo}"><div><b>${esc(m.concepto)}</b><small>${fechaCorta(m.fecha)}${m.medio ? ' · ' + m.medio : ''}</small></div><span>${m.tipo === 'pago' ? '−' : '+'} ${soles(m.monto)}</span></div>`).join('') || '<p class="vacio">Sin movimientos.</p>'}`;
+    <div class="acciones-rapidas"><button class="btn primario" id="cobrar">${s > 0 ? `Cobrar ${soles(s)}` : 'Registrar pago'}</button><button class="btn" id="cargo">Añadir costo</button></div>
+    ${cargos.length + pagos.length ? '<p class="ayuda">Toca un costo o un pago para corregirlo o borrarlo.</p>' : ''}
+    <section class="bloque"><h2>Costos</h2>${orden(cargos).map((c) => lineaMov({ ...c, tipo: 'cargo' }, `<div><b>${esc(c.concepto)}</b><small>${fechaCorta(c.fecha)}</small>${estado(c)}</div>`)).join('') || '<p class="vacio">Sin costos. Se añaden solos al guardar una atención con precio.</p>'}</section>
+    <section class="bloque"><h2>Pagos recibidos</h2>${orden(pagos).map((x) => lineaMov({ ...x, tipo: 'pago' }, `<div><b>${esc(x.concepto)}</b><small>${fechaCorta(x.fecha)}${x.medio ? ', ' + esc(x.medio) : ''}</small></div>`)).join('') || '<p class="vacio">Sin pagos.</p>'}</section>`;
 };
+// Avisa antes de guardar dos veces el mismo costo o pago
+async function esRepetido(tabla, x) {
+  const igual = (await db.dePaciente(tabla, x.pacienteId)).find((y) => y.id !== x.id && y.fecha === x.fecha && y.monto === x.monto);
+  return !!igual && !confirm(`Ya hay un ${tabla === 'pagos' ? 'pago' : 'costo'} de ${soles(x.monto)} el ${fechaCorta(x.fecha)} (${igual.concepto}). ¿Añadir otro igual?`);
+}
+async function formMovimiento(ruta) {
+  const [tabla, id] = ruta.split('/'), esPago = tabla === 'pagos', que = esPago ? 'pago' : 'costo';
+  const m = await db.uno(tabla, id);
+  if (!m) return;
+  const d = await hoja(esPago ? 'Pago' : 'Costo', `
+    ${entrada('concepto', 'Concepto', m.concepto, 'required')}
+    ${entrada('monto', 'Monto (S/)', aSoles(m.monto), 'inputmode="decimal" required')}
+    ${esPago ? campo('Medio', `<select name="medio">${opciones(MEDIOS, m.medio)}</select>`) : ''}
+    ${entrada('fecha', 'Fecha', m.fecha, 'type="date" required')}
+    <button type="button" class="btn peligro ancho" id="borrarMov">Borrar este ${que}</button>
+    <p class="ayuda">${esPago ? 'Al borrarlo se descuenta de la caja y el paciente vuelve a deber ese monto.' : 'Al borrarlo baja la deuda del paciente. La atención de la historia clínica no se borra.'}</p>`, {
+    alAbrir: (f) => ($('#borrarMov', f).onclick = async () => {
+      if (!confirm(`¿Borrar el ${que} de ${soles(m.monto)} (${m.concepto}, ${fechaCorta(m.fecha)})? No se puede deshacer.`)) return;
+      await db.borrar(tabla, m.id); f.cerrar(null); aviso(`${esPago ? 'Pago' : 'Costo'} borrado`); irA();
+    }),
+  });
+  if (!d) return;
+  await db.guardar(tabla, { ...m, concepto: d.concepto, monto: cent(d.monto), fecha: d.fecha, ...(esPago ? { medio: d.medio } : {}) });
+  aviso('Corregido'); irA();
+}
 PEST.cuenta.despues = (p) => {
   $('#cobrar').onclick = () => cobrar(p.id);
+  $$('[data-mov]').forEach((b) => (b.onclick = () => formMovimiento(b.dataset.mov)));
   $('#cargo').onclick = async () => {
-    const d = await hoja('Añadir cargo', `${campo('Servicio', `<select name="servicioId">${opcionesServicio('')}</select>`)}${entrada('concepto', 'Concepto', '', 'required')}${entrada('monto', 'Monto (S/)', '', 'inputmode="decimal" required')}${entrada('fecha', 'Fecha', hoy(), 'type="date"')}`, {
-      alAbrir: (f) => (f.elements.servicioId.onchange = () => { const s = servicio(f.elements.servicioId.value); if (s) { f.elements.concepto.value = s.nombre; f.elements.monto.value = s.precio ? (s.precio / 100).toFixed(2) : ''; } }),
+    const d = await hoja('Añadir costo', `${campo('Servicio', `<select name="servicioId">${opcionesServicio('')}</select>`)}${entrada('concepto', 'Concepto', '', 'required')}${entrada('monto', 'Monto (S/)', '', 'inputmode="decimal" required')}${entrada('fecha', 'Fecha', hoy(), 'type="date"')}`, {
+      alAbrir: (f) => (f.elements.servicioId.onchange = () => { const s = servicio(f.elements.servicioId.value); if (s) { f.elements.concepto.value = s.nombre; f.elements.monto.value = aSoles(s.precio); } }),
     });
-    if (!d || !cent(d.monto)) return;
-    await db.guardar('cargos', { pacienteId: p.id, fecha: d.fecha || hoy(), monto: cent(d.monto), concepto: d.concepto });
+    if (!d) return;
+    const x = { pacienteId: p.id, fecha: d.fecha || hoy(), monto: cent(d.monto), concepto: d.concepto };
+    if (await esRepetido('cargos', x)) return;
+    await db.guardar('cargos', x);
     irA();
   };
 };
@@ -799,10 +869,28 @@ async function cobrar(pacienteId) {
   const pacientes = pacienteId ? [] : await pacientesOrdenados();
   const d = await hoja('Registrar pago', `
     ${pacienteId ? '' : campo('Paciente', `<select name="pacienteId" required data-nombre="Paciente">${opciones([['', '— Elegir —'], ...pacientes.map((p) => [p.id, p.nombre])])}</select>`)}
+    <div id="porCobrar"></div>
     <div class="fila2">${entrada('monto', 'Monto (S/)', '', 'inputmode="decimal" required')}${campo('Medio', `<select name="medio">${opciones(MEDIOS)}</select>`)}</div>
-    ${entrada('concepto', 'Concepto', 'Pago a cuenta')}${entrada('fecha', 'Fecha', hoy(), 'type="date"')}`);
-  if (!d || !cent(d.monto)) return;
-  await db.guardar('pagos', { pacienteId: pacienteId || d.pacienteId, fecha: d.fecha || hoy(), monto: cent(d.monto), medio: d.medio, concepto: d.concepto || 'Pago' });
+    ${entrada('concepto', 'Concepto', 'Pago a cuenta')}${entrada('fecha', 'Fecha', hoy(), 'type="date"')}`, {
+    alAbrir: (f) => {
+      // trae lo que el paciente debe; el monto se puede bajar si paga una parte
+      const traer = async () => {
+        const id = pacienteId || f.elements.pacienteId.value;
+        const [cargos, pagos] = id ? await Promise.all([db.dePaciente('cargos', id), db.dePaciente('pagos', id)]) : [[], []];
+        if (id !== (pacienteId || f.elements.pacienteId.value)) return;
+        const l = pendientes(cargos, pagos), total = Math.max(0, saldo(cargos, pagos));
+        $('#porCobrar', f).innerHTML = !id ? '' : l.length ? `<div class="recordatorio"><b>Por cobrar: ${soles(total)}</b>${l.map((c) => `<br>${esc(c.concepto)}, ${fechaCorta(c.fecha)}: ${soles(c.falta)}`).join('')}</div>` : '<p class="recordatorio">No tiene costos pendientes. Si cobras ahora, quedará como saldo a favor.</p>';
+        f.elements.monto.value = aSoles(total);
+        f.elements.concepto.value = l.length === 1 ? l[0].concepto : 'Pago a cuenta';
+      };
+      if (!pacienteId) f.elements.pacienteId.onchange = traer;
+      traer();
+    },
+  });
+  if (!d) return;
+  const x = { pacienteId: pacienteId || d.pacienteId, fecha: d.fecha || hoy(), monto: cent(d.monto), medio: d.medio, concepto: d.concepto || 'Pago' };
+  if (await esRepetido('pagos', x)) return;
+  await db.guardar('pagos', x);
   aviso('Pago registrado');
   irA();
 }
@@ -887,11 +975,12 @@ async function formReceta(p, base) {
   aviso('Guardado'); irA();
   entregarReceta(r);
 }
-async function pdfReceta(r) {
+async function pdfReceta(r, conFirma) {
+  const firma = conFirma && await firmaProf();
   const p = r.paciente, titulo = TIPO_RECETA[r.tipo];
   const limpio = (t) => { const x = String(t || ''); return noImprimibles(x).reduce((s, ch) => s.replaceAll(ch, ' '), x); }; // solo para datos del membrete y nombre
   const datos = hojaMembretada({
-    centro: Object.fromEntries(Object.entries(r.emisor).map(([k, v]) => [k, limpio(v)])), logo: await cargarLogo('logo.png'), titulo, anulada: !!r.anulada,
+    centro: Object.fromEntries(Object.entries(r.emisor).map(([k, v]) => [k, limpio(v)])), logo: await cargarLogo('logo.png'), sello: firma ? await cargarLogo(firma) : null, titulo, anulada: !!r.anulada,
     continuacion: `${limpio(p.nombre)}, ${fechaCorta(r.fecha)}`,
     datos: [[['Paciente', limpio(p.nombre)]], [['DNI', limpio(p.dni)], ['Edad', p.edad != null ? `${p.edad} años` : '']], [['Fecha', fechaCorta(r.fecha)], ['Válida hasta', r.vence && fechaCorta(r.vence)]], [['Alergias', limpio(p.alergias)]], [['Próximo control', r.control && fechaCorta(r.control)]]],
     bloques: [
@@ -903,20 +992,28 @@ async function pdfReceta(r) {
   return new File([datos], nombre, { type: 'application/pdf' });
 }
 async function entregarReceta(r) {
-  let archivo;
-  try { archivo = await pdfReceta(r); } catch (e) { return alert('No se pudo crear el PDF: ' + e.message); }
+  let archivo; const hayFirma = !!(await firmaProf());
+  try { archivo = await pdfReceta(r, hayFirma && !r.anulada); } catch (e) { return alert('No se pudo crear el PDF: ' + e.message); }
   const p = await db.uno('pacientes', r.pacienteId), titulo = TIPO_RECETA[r.tipo];
   const msg = `Hola ${p.nombre.split(' ')[0]}, le enviamos ${r.tipo === 'receta' ? 'su receta' : 'sus indicaciones de cuidado'} de ${r.emisor.nombre}.`;
   const puede = !!navigator.canShare?.({ files: [archivo] });
   const url = enlaceWhatsApp(p.celular, msg);
   hoja(`${titulo} en PDF`, `<p>${esc(p.nombre)}${p.celular ? ', ' + esc(p.celular) : ''}</p>
     ${r.anulada ? '<p class="banda">Está anulada: el PDF sale marcado así.</p>' : ''}
+    ${r.anulada ? '' : hayFirma ? marca('conFirma', 'Con mi firma y sello', true) : '<p class="recordatorio">Sale sin firma. Sube la imagen en <a href="#/centro">Más → Datos del centro</a>.</p>'}
     <button type="button" class="btn wa ancho" id="waReceta">Enviar por WhatsApp</button>
     <p class="ayuda">${puede ? 'Elige WhatsApp, busca el chat del paciente y confirma que sea la persona correcta antes de enviar.' : 'Se descarga el PDF y se abre el chat del paciente: toca el clip y adjunta el archivo de Descargas.'}</p>
     <button type="button" class="btn ancho" id="bajarReceta">Descargar PDF</button>
-    ${r.tipo === 'receta' ? '<p class="ayuda">El PDF sale con espacio para tu firma y sello. Para la farmacia, imprímelo y fírmalo.</p>' : ''}`, {
+    ${r.tipo === 'receta' ? '<p class="ayuda">La imagen de la firma no es una firma digital: la farmacia puede pedir la hoja firmada y sellada a mano.</p>' : ''}`, {
     boton: null,
     alAbrir: (f) => {
+      const c = f.elements.conFirma;
+      if (c) c.onchange = async () => {
+        const b = [$('#waReceta', f), $('#bajarReceta', f)]; b.forEach((x) => (x.disabled = true)); c.disabled = true;
+        try { archivo = await pdfReceta(r, c.checked); } catch (e) { alert('No se pudo crear el PDF: ' + e.message); f.cerrar(null); }
+        b.forEach((x) => (x.disabled = false)); c.disabled = false;
+      };
+      $('a[href="#/centro"]', f)?.addEventListener('click', () => f.cerrar(null));
       $('#bajarReceta', f).onclick = () => { descargar(archivo, archivo.name); aviso('PDF en Descargas'); };
       $('#waReceta', f).onclick = async () => {
         if (puede) { try { await navigator.share({ files: [archivo], text: msg }); return; } catch (e) { if (e.name === 'AbortError') return; } }
@@ -1148,7 +1245,7 @@ function imprimirHTML(html) {
 async function imprimirHistoria(p) {
   const [evals, atenciones, recetas] = await Promise.all(['evaluaciones', 'atenciones', 'recetas'].map((t) => db.dePaciente(t, p.id)));
   const a = p.antecedentes || {};
-  const img = {};
+  const img = {}, firma = await firmaProf();
   for (const e of evals) img[e.id] = await capturas3D(e.marcas);
   imprimirHTML(`${await cabeceraImpresion()}
     <h1>Historia podológica</h1>
@@ -1159,10 +1256,10 @@ async function imprimirHistoria(p) {
       ${e.pisada ? `<p><b>Pisada:</b> ${esc(e.pisada)}</p>` : ''}${e.biomecanica ? `<p><b>Biomecánica:</b> ${esc(e.biomecanica)}</p>` : ''}${e.diagnostico ? `<p><b>Impresión / plan:</b> ${esc(e.diagnostico)}</p>` : ''}</section>`).join('')}
     ${recetas.length ? `<h2>Recetas e indicaciones</h2>${recetas.sort((x, y) => y.creado.localeCompare(x.creado)).map((r) => `<p><b>${fechaCorta(r.fecha)}, ${TIPO_RECETA[r.tipo].toLowerCase()}${r.anulada ? ' (anulada)' : ''}:</b> ${esc([...r.medicamentos.map((m) => `${m.nombre} ${m.presentacion}, ${m.posologia}, ${m.duracion}`), r.indicaciones].filter(Boolean).join('; '))}</p>`).join('')}` : ''}
     <h2>Atenciones</h2>${atenciones.sort((x, y) => y.fecha.localeCompare(x.fecha)).map(tarjetaAtencion).join('') || '<p>Sin atenciones.</p>'}
-    <p class="imp-firma">Firma y sello</p>`);
+    <div class="imp-cierre-firma">${firma ? `<img src="${firma}" alt="">` : ''}<p class="imp-firma">Firma y sello</p></div>`);
 }
 async function imprimirDoc(d) {
-  const [c, p] = await Promise.all([centro(), db.uno('pacientes', d.pacienteId)]);
+  const [c, p, firma] = await Promise.all([centro(), db.uno('pacientes', d.pacienteId), firmaProf()]);
   const celda = (k, v, ancho = 1) => `<th>${k}</th><td colspan="${ancho}">${esc(v || '')}</td>`;
   const id = `<p class="imp-id">${esc([d.procedimiento, p?.nombre, fechaCorta(d.fecha)].filter(Boolean).join(', '))}</p>`;
   const linea = (t, v = '') => `<p class="imp-dato"><span>${t}</span><i>${esc(v)}</i></p>`;
@@ -1170,7 +1267,7 @@ async function imprimirDoc(d) {
     <table class="imp-tabla"><tbody><tr>${celda('Procedimiento', d.procedimiento, 3)}</tr><tr>${celda('Paciente', p?.nombre)}${celda('Edad', d.edad != null ? `${d.edad} años` : '')}</tr><tr>${celda('DNI', p?.dni)}${celda('Historia clínica N.º', p?.dni)}</tr><tr>${celda('Fecha y hora', `${fechaCorta(d.fecha)}, ${horaDe(d.creado)}`, 3)}</tr></tbody></table>
     <div class="imp-texto">${docHTML(d.texto)}</div>
     <div class="imp-cierre"><div class="imp-persona"><b>${d.parentesco ? 'Representante legal' : 'Paciente'}</b><div class="imp-caja"><div class="imp-rub">${d.firma ? `<img src="${d.firma}" alt="">` : 'Firma'}</div><div class="imp-huella">Huella digital</div></div>${linea('Nombre', d.firmante)}${linea('DNI', d.dniFirmante)}${d.parentesco ? linea('Vínculo', d.parentesco) : ''}</div>
-      <div class="imp-persona"><b>Profesional responsable</b><div class="imp-caja"><div class="imp-rub">Firma y sello</div></div>${linea('Nombre', c.especialista)}${linea('Colegiatura', c.colegiatura)}</div></div>
+      <div class="imp-persona"><b>Profesional responsable</b><div class="imp-caja"><div class="imp-rub">${firma ? `<img src="${firma}" alt="">` : 'Firma y sello'}</div></div>${linea('Nombre', c.especialista)}${linea('Colegiatura', c.colegiatura)}</div></div>
     <section class="imp-revoca"><h3>Negativa o retiro del consentimiento</h3>${id}${d.revocado ? `<p><b>Retirado el ${fechaCorta(d.revocado.fecha)}.</b> ${esc(d.revocado.motivo)}</p>` : '<p>Después de recibir la información, decido: &nbsp; (&nbsp;&nbsp;&nbsp;) no autorizar &nbsp; (&nbsp;&nbsp;&nbsp;) retirar mi autorización. Me explicaron las consecuencias de esta decisión.</p>'}
       <div class="imp-linea2">${linea('Fecha y hora')}${linea('Firma')}${linea('DNI')}</div></section></div>`);
 }
@@ -1200,13 +1297,14 @@ vistas.caja = async (q) => {
     ${porMedio.length ? `<div class="medios">${porMedio.map(([m, v]) => `<span><small>${m}</small>${soles(v)}</span>`).join('')}</div>` : ''}
     <div class="acciones-rapidas"><button class="btn primario" id="cobrarCaja">Registrar pago</button><button class="btn" id="gasto">Registrar gasto</button></div>
     <section class="bloque"><header><h2>Movimientos</h2></header>
-      ${movs.map((m) => `<div class="linea mov ${m.tipo === 'ing' ? 'pago' : 'cargo'}" ${m.tipo === 'gas' ? `data-gasto="${m.id}"` : ''}><div><b>${esc(m.tipo === 'ing' ? m.nombre || 'Paciente' : m.concepto)}</b><small>${fechaCorta(m.fecha)} · ${m.medio || ''} ${m.tipo === 'ing' ? '· ' + esc(m.concepto) : '· gasto'}</small></div><span>${m.tipo === 'ing' ? '+' : '−'} ${soles(m.monto)}</span></div>`).join('') || '<p class="vacio">Sin movimientos.</p>'}
+      ${movs.map((m) => `<button class="linea mov ${m.tipo === 'ing' ? 'pago' : 'cargo'}" ${m.tipo === 'gas' ? `data-gasto="${m.id}"` : `data-mov="pagos/${m.id}"`}><div><b>${esc(m.tipo === 'ing' ? m.nombre || 'Paciente' : m.concepto)}</b><small>${fechaCorta(m.fecha)} · ${m.medio || ''} ${m.tipo === 'ing' ? '· ' + esc(m.concepto) : '· gasto'}</small></div><span>${m.tipo === 'ing' ? '+' : '−'} ${soles(m.monto)}</span></button>`).join('') || '<p class="vacio">Sin movimientos.</p>'}
     </section>`}`;
 };
 vistas.caja.despues = () => {
   $$('[data-per]').forEach((b) => (b.onclick = () => { periodoCaja = b.dataset.per; location.hash = '#/caja'; irA(); }));
   $('#cobrarCaja')?.addEventListener('click', () => cobrar());
   $('#gasto')?.addEventListener('click', () => formGasto());
+  $$('[data-mov]').forEach((b) => (b.onclick = () => formMovimiento(b.dataset.mov)));
   $$('[data-gasto]').forEach((x) => (x.onclick = async () => formGasto(await db.uno('gastos', x.dataset.gasto))));
 };
 async function formGasto(g = {}) {
@@ -1224,7 +1322,7 @@ async function formGasto(g = {}) {
 }
 
 // ---------- más ----------
-const VERSION_APP = '10'; // igual que el número de VERSION en sw.js
+const VERSION_APP = '11'; // igual que el número de VERSION en sw.js
 let eventoInstalar = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); eventoInstalar = e; });
 vistas.mas = async () => {
@@ -1283,15 +1381,26 @@ async function formServicio(s) {
 }
 
 vistas.centro = async () => {
-  const c = await centro();
+  const [c, firma] = await Promise.all([centro(), firmaProf()]);
   return `<a href="#/mas" class="volver">${ic('atras')}Más</a><h1>Datos del centro</h1>
   <form id="formCentro" class="bloque">
     ${entrada('nombre', 'Nombre del centro', c.nombre)}${entrada('especialista', 'Especialista', c.especialista, 'placeholder="Nombre del podólogo(a)"')}
     ${entrada('colegiatura', 'Colegiatura', c.colegiatura, 'placeholder="Ej.: CTMP 0000"')}${entrada('direccion', 'Dirección', c.direccion)}${entrada('telefono', 'Teléfono', c.telefono)}
     <button class="btn primario ancho">Guardar</button></form>
+  <section class="bloque"><h2>Firma y sello</h2>
+    ${firma ? `<img class="vista-firma" src="${firma}" alt="Firma y sello guardados">` : '<p>Sube una foto de la firma con el sello, sobre papel blanco. La app quita el fondo.</p>'}
+    <label class="btn ancho">${ic('clip')}${firma ? 'Cambiar la imagen' : 'Subir la imagen'}<input type="file" accept="image/*" id="subirFirma" hidden></label>
+    ${firma ? '<button class="enlace peligro-texto" id="quitarFirma">Quitar la firma</button>' : ''}
+    <p class="ayuda">Sale en recetas, indicaciones, consentimientos y la historia impresa. Se guarda solo en este celular y en tus copias de seguridad.</p></section>
   <p class="ayuda">Aparecen en los recordatorios, la historia impresa, los consentimientos y las recetas.</p>`;
 };
-vistas.centro.despues = () => { $('#formCentro').onsubmit = async (e) => { e.preventDefault(); await db.ajuste('centro', leer(e.target)); aviso('Datos guardados'); }; };
+vistas.centro.despues = () => { $('#formCentro').onsubmit = async (e) => { e.preventDefault(); await db.ajuste('centro', leer(e.target)); aviso('Datos guardados'); };
+  $('#subirFirma').onchange = async (e) => {
+    const a = e.target.files[0]; if (!a) return;
+    try { await db.ajuste('firmaProf', await limpiarFirma(a)); aviso('Firma guardada'); irA(); } catch (x) { alert(x.message || 'No se pudo leer la imagen.'); }
+  };
+  $('#quitarFirma')?.addEventListener('click', async () => { if (confirm('¿Quitar la firma de los documentos?')) { await db.ajuste('firmaProf', ''); irA(); } });
+};
 
 async function crearExcel() {
   const T = {};

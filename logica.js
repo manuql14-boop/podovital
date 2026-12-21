@@ -19,8 +19,25 @@ export function riesgoIWGDF({ lops = false, eap = false, deformidad = false, ulc
 }
 
 // Dinero en céntimos para no perder decimales.
-export const cent = (soles) => Math.round(Number(String(soles ?? '').replace(',', '.')) * 100) || 0;
+// Acepta «80», «12,50», «S/ 80», «80 soles» y «1,200.50». Devuelve null si no se entiende, para avisar y no perder el monto.
+export function leerMonto(v) {
+  let t = String(v ?? '').trim().replace(/^s\/\.?\s*/i, '').replace(/\s*soles?$/i, '');
+  if (/^\d{1,3}(,\d{3})+(\.\d{1,2})?$/.test(t)) t = t.replace(/,/g, '');
+  else if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(t)) t = t.replace(/\./g, '').replace(',', '.');
+  else t = t.replace(',', '.');
+  return /^(\d+(\.\d{0,2})?|\.\d{1,2})$/.test(t) ? Math.round(Number(t) * 100) : null;
+}
+export const cent = (v) => leerMonto(v) ?? 0;
 export const soles = (c) => 'S/ ' + (c / 100).toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+// Reparte lo pagado entre los costos, del más antiguo al más nuevo. Devuelve los que faltan cobrar.
+export function pendientes(cargos, pagos) {
+  let pagado = pagos.reduce((s, p) => s + (p.monto || 0), 0);
+  return [...cargos].sort((a, b) => a.fecha.localeCompare(b.fecha) || (a.creado || '').localeCompare(b.creado || '')).map((c) => {
+    const cubre = Math.min(pagado, c.monto || 0); pagado -= cubre;
+    return { ...c, falta: (c.monto || 0) - cubre };
+  }).filter((c) => c.falta > 0);
+}
 
 export function saldo(cargos, pagos) {
   const debe = cargos.reduce((s, c) => s + (c.monto || 0), 0);

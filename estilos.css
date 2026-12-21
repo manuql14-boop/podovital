@@ -191,6 +191,8 @@ em.nuevo { font-style: normal; font-size: .68rem; background: var(--naranja); co
 .saldo small { color: var(--gris-claro); font-weight: 600; }
 .saldo b { display: block; font: 850 2.3rem/1.2 var(--titulos); letter-spacing: -.03em; color: var(--verde); }
 .saldo.debe b { color: var(--rojo); }
+.mov .alerta { display: inline-block; margin-top: 4px; }
+.vista-firma { display: block; max-width: 100%; max-height: 150px; margin: 0 auto 12px; background: #fff; border-radius: 10px; }
 .mov > span { font-weight: 750; white-space: nowrap; }
 .mov.pago > span { color: var(--verde); }
 .mov.cargo > span { color: var(--gris); }
@@ -342,6 +344,7 @@ ol { padding-left: 20px; } ol li { margin: 6px 0; }
   .imp-pod .capturas figure { background: none; color: #000; border: 1px solid #ddd; }
   .imp-firmas { display: flex; justify-content: space-between; align-items: flex-end; gap: 40px; margin-top: 20px; break-inside: avoid; }
   .imp-firmas .firma { margin: 0; width: 220px; }
+  .imp-cierre-firma { break-inside: avoid; margin-top: 24px; width: 220px; text-align: center; } .imp-cierre-firma img { display: block; max-width: 210px; max-height: 110px; margin: 0 auto; } .imp-cierre-firma img + .imp-firma { margin-top: 2px; }
   .imp-firma { margin-top: 60px; border-top: 1px solid #000; width: 220px; text-align: center; padding-top: 4px; }
 }
 
