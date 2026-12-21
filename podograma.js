@@ -10,6 +10,9 @@ export const HALLAZGOS = [
   { id: 'ampolla', nombre: 'Ampolla', color: '#2563EB' },
   { id: 'deformidad', nombre: 'Deformidad (hallux, garra)', color: '#475569' },
   { id: 'dolor', nombre: 'Zona de dolor', color: '#EA580C' },
+  { id: 'exostosis', nombre: 'Exostosis', color: '#0F766E' },
+  { id: 'tumor', nombre: 'Fibroma o fibroqueratoma', color: '#BE185D' },
+  { id: 'paroniquia', nombre: 'Infección alrededor de la uña', color: '#C2410C' },
   { id: 'otro', nombre: 'Otro', color: '#111827' },
 ];
 export const hallazgo = (id) => HALLAZGOS.find((h) => h.id === id) || HALLAZGOS.at(-1);
@@ -24,6 +27,7 @@ function pie() {
 // marcas: [{pie:'der'|'izq', x, y, tipo, nota}]
 export function dibujar(marcas = [], { editable = false } = {}) {
   const puntos = marcas.map((m, i) => {
+    if (m.p) return ''; // las del modelo 3D se dibujan aparte
     const h = hallazgo(m.tipo);
     return `<g class="marca" data-i="${i}"><circle cx="${m.x}" cy="${m.y}" r="7" fill="${h.color}" stroke="#fff" stroke-width="2"/><text x="${m.x}" y="${m.y + 3}" text-anchor="middle" font-size="8" fill="#fff" font-weight="700">${i + 1}</text></g>`;
   }).join('');

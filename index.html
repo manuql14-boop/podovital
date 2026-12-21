@@ -3,18 +3,20 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#EE6A12">
+  <meta name="theme-color" content="#FFFFFF">
   <meta name="robots" content="noindex">
   <title>PodoVital</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icono-192.png">
   <link rel="apple-touch-icon" href="icono-192.png">
+  <link rel="preload" href="titulos.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="textos.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="estilos.css">
 </head>
 <body>
   <header class="barra-superior">
     <a href="#/inicio" class="marca"><img src="cabecera.png" alt="PodoVital"></a>
-    <button id="botonIA" class="boton-asistente" aria-label="Asistente con IA">✨ <span>IA</span></button>
+    <button id="botonIA" class="boton-asistente" aria-label="Asistente con IA"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3l1.900 5.600 5.600 1.900-5.600 1.900L11 18l-1.900-5.600-5.600-1.900 5.600-1.900z"/><path d="M19 15.500v5M16.500 18h5"/></svg><span>IA</span></button>
   </header>
   <main id="principal"></main>
   <nav class="barra-inferior">
