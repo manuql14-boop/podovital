@@ -1013,7 +1013,7 @@ async function formGasto(g = {}) {
 }
 
 // ---------- más ----------
-const VERSION_APP = '5'; // igual que el número de VERSION en sw.js
+const VERSION_APP = '6'; // igual que el número de VERSION en sw.js
 let eventoInstalar = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); eventoInstalar = e; });
 vistas.mas = async () => {

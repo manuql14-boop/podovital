@@ -142,13 +142,14 @@ export function construirMalla(paso = 0.025) {
 }
 
 // ---------- dibujo (un solo contexto WebGL compartido) ----------
-let gl, prog, u;
+let gl, prog, u, sinGL = false;
 const FOV = 0.5, CENTRO = [0, 0.36, -0.02];
 function iniciarGL() {
+  if (sinGL) return false;
   if (gl && !gl.isContextLost()) return true;
   const c = document.createElement('canvas');
   gl = c.getContext('webgl', { alpha: true, antialias: true, preserveDrawingBuffer: true, premultipliedAlpha: false });
-  if (!gl) return false;
+  if (!gl) return !(sinGL = true);
   const m = construirMalla();
   const sh = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); return o; };
   prog = gl.createProgram();
@@ -168,6 +169,36 @@ function iniciarGL() {
   gl.enable(gl.DEPTH_TEST);
   return true;
 }
+// Respaldo sin WebGL (Chrome sin aceleración gráfica, celulares antiguos): dibuja los triángulos con el procesador
+let sw;
+function dibujarSinGL(ctx, W, H, pie, c, f, dist) {
+  const m = construirMalla(), N = m.vertices, esc = Math.min(1, 460 / Math.max(W, H)), w = Math.round(W * esc), h = Math.round(H * esc), s = espejo(pie);
+  if (!sw || sw.w !== w || sw.h !== h) { const lienzo = document.createElement('canvas'); lienzo.width = w; lienzo.height = h; const cx = lienzo.getContext('2d'); sw = { w, h, lienzo, cx, img: cx.createImageData(w, h), z: new Float32Array(w * h), v: new Float32Array(N * 6) }; }
+  const { img, z, v } = sw, px = img.data; px.fill(0); z.fill(-1e9);
+  const L = [-0.424, 0.707, 0.566], R = [0.948, 0.119, 0.296];
+  for (let i = 0; i < N; i++) {
+    const q = [m.pos[i * 3] * s - CENTRO[0], m.pos[i * 3 + 1] - CENTRO[1], m.pos[i * 3 + 2] - CENTRO[2]], n = [m.nor[i * 3] * s, m.nor[i * 3 + 1], m.nor[i * 3 + 2]];
+    const ez = punto(q, c.ojo) - dist, nx = punto(n, c.der), ny = punto(n, c.arr), nz = punto(n, c.ojo);
+    const d = Math.max(0, (nx * L[0] + ny * L[1] + nz * L[2]) * 0.62 + 0.38), r = Math.max(0, nx * R[0] + ny * R[1] + nz * R[2]);
+    const a = m.col[i * 4 + 3], e = a * 0.45 * Math.max(0, nx * -0.24 + ny * 0.4 + nz * 0.885) ** (18 + 52 * a), b = 0.1 * (1 - Math.max(0, nz)) ** 2.5;
+    v[i * 6] = w / 2 + (punto(q, c.der) * f * h / w) / -ez * w / 2; v[i * 6 + 1] = h / 2 - (punto(q, c.arr) * f) / -ez * h / 2; v[i * 6 + 2] = ez;
+    v[i * 6 + 3] = 255 * (m.col[i * 4] * (0.36 + 0.78 * d + 0.16 * r) + b + e); v[i * 6 + 4] = 255 * (m.col[i * 4 + 1] * (0.38 + 0.72 * d + 0.2 * r) + b * 0.5 + e); v[i * 6 + 5] = 255 * (m.col[i * 4 + 2] * (0.44 + 0.66 * d + 0.26 * r) + b * 0.35 + e);
+  }
+  for (let t = 0; t < m.ind.length; t += 3) {
+    const A = m.ind[t] * 6, B = m.ind[t + 1] * 6, C = m.ind[t + 2] * 6, ax = v[A], ay = v[A + 1], bx = v[B], by = v[B + 1], qx = v[C], qy = v[C + 1];
+    const ar = (bx - ax) * (qy - ay) - (by - ay) * (qx - ax); if (Math.abs(ar) < 1e-6) continue;
+    const x0 = Math.max(0, Math.ceil(Math.min(ax, bx, qx) - 0.01)), x1 = Math.min(w - 1, Math.floor(Math.max(ax, bx, qx) + 0.01)), y0 = Math.max(0, Math.ceil(Math.min(ay, by, qy) - 0.01)), y1 = Math.min(h - 1, Math.floor(Math.max(ay, by, qy) + 0.01));
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const u1 = ((x - ax) * (qy - ay) - (y - ay) * (qx - ax)) / ar, u2 = ((bx - ax) * (y - ay) - (by - ay) * (x - ax)) / ar, u0 = 1 - u1 - u2;
+      if (u0 < -1e-4 || u1 < -1e-4 || u2 < -1e-4) continue;
+      const zz = u0 * v[A + 2] + u1 * v[B + 2] + u2 * v[C + 2], o = y * w + x;
+      if (zz <= z[o]) continue;
+      z[o] = zz; for (let k = 0; k < 3; k++) px[o * 4 + k] = u0 * v[A + 3 + k] + u1 * v[B + 3 + k] + u2 * v[C + 3 + k]; px[o * 4 + 3] = 255;
+    }
+  }
+  sw.cx.putImageData(img, 0, 0);
+  ctx.clearRect(0, 0, W, H); ctx.imageSmoothingQuality = 'high'; ctx.drawImage(sw.lienzo, 0, 0, W, H);
+}
 function camara(vista) {
   const { yaw, pitch } = vista, cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
   return { der: [cy, 0, -sy], arr: [-sp * sy, cp, -sp * cy], ojo: [cp * sy, sp, cp * cy] };
@@ -176,17 +207,18 @@ const punto = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const espejo = (pie) => (pie === 'der' ? 1 : -1);
 
 function pintar(ctx, W, H, pie, vista, marcas, fija) {
-  if (!iniciarGL()) return false;
-  const lienzo = gl.canvas;
-  if (lienzo.width !== W || lienzo.height !== H) { lienzo.width = W; lienzo.height = H; }
-  gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   const c = camara(vista), f = 1 / Math.tan(FOV / 2) * Math.min(1, W / H), dist = 6.2 / vista.zoom;
-  gl.uniformMatrix3fv(u.V, false, [c.der[0], c.arr[0], c.ojo[0], c.der[1], c.arr[1], c.ojo[1], c.der[2], c.arr[2], c.ojo[2]]);
-  gl.uniform4f(u.k, f * H / W, f, espejo(pie), dist);
-  gl.uniform3f(u.o, ...CENTRO);
-  gl.drawElements(gl.TRIANGLES, malla.ind.length, gl.UNSIGNED_SHORT, 0);
-  ctx.clearRect(0, 0, W, H);
-  ctx.drawImage(lienzo, 0, 0);
+  if (iniciarGL()) {
+    const lienzo = gl.canvas;
+    if (lienzo.width !== W || lienzo.height !== H) { lienzo.width = W; lienzo.height = H; }
+    gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.uniformMatrix3fv(u.V, false, [c.der[0], c.arr[0], c.ojo[0], c.der[1], c.arr[1], c.ojo[1], c.der[2], c.arr[2], c.ojo[2]]);
+    gl.uniform4f(u.k, f * H / W, f, espejo(pie), dist);
+    gl.uniform3f(u.o, ...CENTRO);
+    gl.drawElements(gl.TRIANGLES, malla.ind.length, gl.UNSIGNED_SHORT, 0);
+    ctx.clearRect(0, 0, W, H);
+    ctx.drawImage(lienzo, 0, 0);
+  } else dibujarSinGL(ctx, W, H, pie, c, f, dist);
   // marcas numeradas; las del lado oculto se ven tenues
   const visibles = [];
   marcas.forEach((m, i) => {
