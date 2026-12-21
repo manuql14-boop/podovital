@@ -1,5 +1,5 @@
 // Guarda la app en el celular para que abra sin internet. Los datos no pasan por aquí.
-const VERSION = 'podovital-v7';
+const VERSION = 'podovital-v8';
 const ARCHIVOS = ['./', 'index.html', 'estilos.css', 'app.js', 'db.js', 'logica.js', 'podograma.js', 'excel.js', 'ia.js', 'pie3d.js', 'consentimientos.js', 'iconos.js', 'titulos.woff2', 'textos.woff2', 'fuentes-licencia.txt', 'cabecera.png', 'manifest.webmanifest', 'logo.png', 'icono-192.png', 'icono-512.png'];
 
 self.addEventListener('install', (e) => {

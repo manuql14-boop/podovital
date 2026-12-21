@@ -13,6 +13,15 @@ No indiques dosis de medicamentos ni recetas. No des un diagnóstico definitivo:
 La especialista revisa y decide siempre. Montos en soles (S/).`;
 
 export async function clave() { return db.ajuste('iaClave'); }
+// 'plan': la especialista copia la consulta a su app de Gemini y pega la respuesta (usa su suscripción, sin API ni pagos).
+// 'clave': la app consulta sola con una clave de Google AI Studio.
+export async function modo() { return (await db.ajuste('iaModo')) === 'clave' ? 'clave' : 'plan'; }
+let puente; // lo pone app.js: muestra la consulta y devuelve la respuesta pegada
+export function usarPuente(f) { puente = f; }
+export function textoParaPlan(mensajes, sistema, json) {
+  const previos = mensajes.slice(0, -1).map((m) => `${m.rol === 'user' ? 'Especialista' : 'Asistente'}: ${m.texto}`).join('\n\n');
+  return `${sistema}${previos ? `\n\nCONVERSACIÓN ANTERIOR:\n${previos}` : ''}\n\nCONSULTA:\n${mensajes.at(-1).texto}${json ? '\n\nResponde solo con el JSON, sin explicación.' : ''}`;
+}
 
 // ---------- anonimizar ----------
 export function crearAlias(pacientes) {
@@ -66,6 +75,11 @@ async function elegirModelo(k) {
 
 // mensajes: [{ rol: 'user'|'model', texto }]
 export async function preguntar(mensajes, { sistema = REGLAS, json = false } = {}) {
+  if ((await modo()) === 'plan') {
+    const t = await puente(textoParaPlan(mensajes, sistema, json));
+    if (!t?.trim()) throw new Error('Consulta cancelada: no se pegó ninguna respuesta.');
+    return t.trim();
+  }
   const k = await clave();
   if (!k) throw new Error('Primero pega tu clave de Gemini en Más → Inteligencia artificial.');
   if (!navigator.onLine) throw new Error('La IA necesita internet. El resto de la app sigue funcionando sin conexión.');
@@ -88,12 +102,13 @@ export async function preguntar(mensajes, { sistema = REGLAS, json = false } = {
 
 function traducir(e) {
   if (/api key|API_KEY/i.test(e.message) || e.status === 401 || e.status === 403) return new Error('La clave de Gemini no es válida o no tiene permiso. Revísala en Más → Inteligencia artificial.');
+  if (e.status === 402 || /prepay|prepaid|billing|credits? (are|is) depleted|payment/i.test(e.message)) return new Error('Google pide un pago para esta clave porque su proyecto está en modo prepago. No hace falta pagar: en Más → Inteligencia artificial elige «Mi plan de Gemini».');
   if (e.status === 429) return new Error('Llegaste al límite de consultas gratis de Gemini por ahora. Espera un rato e intenta de nuevo.');
   if (e instanceof TypeError) return new Error('No se pudo conectar con Gemini. Revisa tu internet.');
   return e;
 }
 
 export function leerJSON(texto) {
-  const limpio = texto.replace(/^```(?:json)?\s*|\s*```$/g, '');
+  const limpio = texto.slice(texto.indexOf('{'), texto.lastIndexOf('}') + 1); // ignora comillas o texto alrededor
   try { return JSON.parse(limpio); } catch { return null; }
 }

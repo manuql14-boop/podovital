@@ -1013,7 +1013,7 @@ async function formGasto(g = {}) {
 }
 
 // ---------- más ----------
-const VERSION_APP = '7'; // igual que el número de VERSION en sw.js
+const VERSION_APP = '8'; // igual que el número de VERSION en sw.js
 let eventoInstalar = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); eventoInstalar = e; });
 vistas.mas = async () => {
@@ -1217,7 +1217,7 @@ function formatoIA(t) {
 }
 const AVISO_IA = '<p class="fuente">Generado con IA (Gemini). Puede equivocarse: revisa antes de usarlo. No reemplaza tu criterio.</p>';
 async function hayClaveIA() {
-  if (await ia.clave()) return true;
+  if ((await ia.modo()) === 'plan' || (await ia.clave())) return true;
   if (confirm('Para usar la IA primero hay que pegar tu clave de Gemini. ¿Ir a configurarla?')) location.hash = '#/ia';
   return false;
 }
@@ -1236,6 +1236,29 @@ async function historiaTexto(p, alias) {
   for (const q of paquetes) l.push(`Paquete ${q.nombre}: ${atenciones.filter((a) => a.paqueteId === q.id).length} de ${q.sesiones} sesiones, ${q.estado === 'terminado' ? 'terminado' : 'en curso'}.`);
   return alias.ocultar(l.join('\n'));
 }
+// Con el plan de Gemini: copiar la consulta, preguntar en Gemini y pegar aquí la respuesta
+ia.usarPuente(async (texto) => {
+  const d = await hoja('Preguntar en tu Gemini', `<p class="ayuda">Usa tu plan de Gemini, sin pagos nuevos. El texto va sin nombre, DNI ni celular del paciente.</p>
+    <h3>1. Copia y pregunta</h3>
+    <a class="btn primario ancho" id="irGemini" href="https://gemini.google.com/app" target="_blank" rel="noopener">Copiar y abrir Gemini</a>
+    <p class="ayuda">En Gemini, mantén el dedo en el cuadro de texto, toca Pegar y envía.</p>
+    <details class="plegable"><summary>Ver lo que se envía</summary><textarea rows="6" readonly id="textoIA">${esc(texto)}</textarea></details>
+    <h3>2. Trae la respuesta</h3>
+    <p class="ayuda">En Gemini, toca el botón Copiar bajo la respuesta y vuelve a PodoVital.</p>
+    <button type="button" class="btn ancho" id="pegarIA">Pegar respuesta</button>
+    <label class="campo"><span>Respuesta de Gemini</span><textarea name="respuesta" rows="5" required data-nombre="la respuesta de Gemini"></textarea></label>`, {
+    boton: 'Usar esta respuesta',
+    alAbrir: (f) => {
+      const manual = () => { $('.plegable', f).open = true; $('#textoIA', f).select(); aviso('No se pudo copiar solo: copia el texto marcado'); };
+      $('#irGemini', f).onclick = (e) => { if (!navigator.clipboard) { e.preventDefault(); return manual(); } navigator.clipboard.writeText(texto).then(() => aviso('Consulta copiada'), manual); };
+      $('#pegarIA', f).onclick = async () => {
+        try { const t = await navigator.clipboard.readText(); if (!t.trim() || t.trim() === texto.trim()) return aviso('Primero copia la respuesta en Gemini'); f.elements.respuesta.value = t; }
+        catch { f.elements.respuesta.focus(); aviso('Mantén el dedo en el cuadro y toca Pegar'); }
+      };
+    },
+  });
+  return d?.respuesta;
+});
 async function mostrarIA(titulo, promesa, alias) {
   const fondo = hoja(titulo, `<div class="respuesta-ia"><p class="pensando">Pensando…</p></div>`, { boton: null });
   const caja = () => [...document.querySelectorAll('.respuesta-ia')].at(-1);
@@ -1337,18 +1360,22 @@ async function abrirAsistente() {
 $('#botonIA').onclick = abrirAsistente;
 
 vistas.ia = async () => {
-  const k = await ia.clave();
-  const [usos, modelo] = await Promise.all([db.ajuste('iaUsos'), db.ajuste('iaModelo')]);
+  const [k, modo, usos, modelo] = await Promise.all([ia.clave(), ia.modo(), db.ajuste('iaUsos'), db.ajuste('iaModelo')]);
+  const plan = modo === 'plan';
   return `<a href="#/mas" class="volver">${ic('atras')}Más</a><h1>Inteligencia artificial</h1>
-    <section class="bloque"><p>La IA (Gemini de Google) responde preguntas de tu agenda y caja, ordena lo que dictas en la nota de atención, resume la historia del paciente y da apoyo clínico. Toca <b>IA</b> arriba para abrir el asistente.</p>
-    <p><b>Estado:</b> ${k ? `conectada${modelo ? ' (' + esc(modelo) + ')' : ''} · ${usos || 0} consultas` : 'sin configurar'}</p></section>
-    <section class="bloque"><h2>${k ? 'Cambiar la clave' : 'Conectar tu cuenta de Google'}</h2>
-    <ol><li>En Chrome, entra a <b>aistudio.google.com</b> con tu cuenta de Google (la misma de Gemini).</li><li>Toca <b>Get API key</b> → <b>Create API key</b> y cópiala.</li><li>Pégala aquí y toca <b>Guardar y probar</b>.</li></ol>
-    <form id="formIA">${campo('Clave de Gemini', `<input name="k" type="password" autocomplete="off" placeholder="${k ? 'Guardada (escribe otra para cambiarla)' : 'Pega aquí tu clave'}">`)}
-    <button class="btn primario ancho">Guardar y probar</button></form>
-    ${k ? '<button class="btn ancho" id="probarIA">Probar la conexión</button><button class="enlace peligro-texto" id="quitarIA">Quitar la clave de este celular</button>' : ''}
-    <p class="ayuda">La clave se guarda solo en este celular y no entra en las copias ni en el Excel. No la compartas.</p></section>
-    <section class="bloque"><h2>Privacidad</h2><p class="ayuda">Antes de enviar, la app cambia los nombres por «Paciente 1, 2…» y no envía DNI, celular, dirección ni fecha de nacimiento; sí envía edad, antecedentes y datos clínicos para poder ayudarte. Con la clave <b>gratis</b>, Google puede usar lo enviado para mejorar sus productos y personas de Google pueden revisarlo. Si activas la facturación en tu proyecto de Google, Google deja de usarlo para eso (y cobra por uso). Son datos de salud (Ley 29733): decide con cuidado y no escribas datos personales en las preguntas.</p>
+    <p class="ayuda">Responde preguntas de tu agenda y caja, ordena lo que dictas, resume la historia y da apoyo clínico. Toca <b>IA</b> arriba para empezar.</p>
+    <div class="segmento"><button type="button" data-modo-ia="plan" class="${plan ? 'activo' : ''}">Mi plan de Gemini</button><button type="button" data-modo-ia="clave" class="${plan ? '' : 'activo'}">Con una clave</button></div>
+    ${plan ? `<section class="bloque"><h2>Tu plan de Gemini, sin pagos nuevos</h2>
+      <p>No hay nada que configurar. En cada consulta la app prepara el texto sin nombres, abre tu Gemini para que lo pegues y tú traes la respuesta.</p>
+      <p class="ayuda">Entra en Gemini con la cuenta en la que tienes tu plan.</p></section>`
+    : `<section class="bloque"><h2>Clave de Google AI Studio</h2><p class="ayuda">La respuesta llega sola, sin copiar ni pegar. Google la maneja aparte de tu plan de Gemini: si te pide pagar o activar la facturación, no hace falta aceptar; vuelve a «Mi plan de Gemini».</p>
+      <p><b>Estado:</b> ${k ? `clave guardada${modelo ? ' (' + esc(modelo) + ')' : ''}, ${usos || 0} consultas` : 'sin clave'}</p>
+      <ol><li>En Chrome, entra a <b>aistudio.google.com/api-keys</b>.</li><li>Crea la clave en un <b>proyecto nuevo</b>, sin activar la facturación, y cópiala.</li><li>Pégala aquí y toca <b>Guardar y probar</b>.</li></ol>
+      <form id="formIA">${campo('Clave de Gemini', `<input name="k" type="password" autocomplete="off" placeholder="${k ? 'Guardada (escribe otra para cambiarla)' : 'Pega aquí tu clave'}">`)}
+      <button class="btn primario ancho">Guardar y probar</button></form>
+      ${k ? '<button class="btn ancho" id="probarIA">Probar la conexión</button><button class="enlace peligro-texto" id="quitarIA">Quitar la clave de este celular</button>' : ''}
+      <p class="ayuda">La clave se guarda solo en este celular y no entra en las copias ni en el Excel. No la compartas.</p></section>`}
+    <section class="bloque"><h2>Privacidad</h2><p class="ayuda">La app cambia los nombres por «Paciente 1, 2…» y quita DNI, celular, dirección y fecha de nacimiento. Sí se envían edad, antecedentes y datos clínicos. ${plan ? 'Google puede guardar tus conversaciones de Gemini y algunas pueden ser revisadas por personas; se controla en Gemini, en la configuración de actividad.' : 'Con una clave gratis, Google puede usar lo enviado para mejorar sus productos y personas de Google pueden revisarlo.'} Son datos de salud (Ley 29733): no escribas datos personales en las preguntas.</p>
     <p class="ayuda">La IA puede equivocarse. No da dosis ni decide por ti.</p></section>`;
 };
 vistas.ia.despues = () => {
@@ -1356,14 +1383,15 @@ vistas.ia.despues = () => {
     try { const t = await ia.preguntar([{ rol: 'user', texto: 'Responde solo: «Conexión correcta».' }]); aviso(t.slice(0, 60)); } catch (e) { alert(e.message); }
     irA();
   };
-  $('#formIA').onsubmit = async (e) => {
+  $$('[data-modo-ia]').forEach((b) => (b.onclick = async () => { await db.ajuste('iaModo', b.dataset.modoIa); irA(); }));
+  $('#formIA')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const k = e.target.elements.k.value.trim();
     if (!k) return aviso('Pega la clave primero');
     await db.ajuste('iaClave', k); await db.ajuste('iaModelo', null);
     aviso('Clave guardada. Probando…');
     probar();
-  };
+  });
   $('#probarIA')?.addEventListener('click', probar);
   $('#quitarIA')?.addEventListener('click', async () => { if (confirm('¿Quitar la clave de Gemini de este celular?')) { await db.ajuste('iaClave', null); irA(); } });
 };
