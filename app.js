@@ -3,7 +3,7 @@ import { riesgoIWGDF, FUENTE_IWGDF, RIESGOS, cent, soles, saldo, hoy, sumarDias,
 import { HALLAZGOS, hallazgo, dibujar, puntoDelToque } from './podograma.js';
 import { libro } from './excel.js';
 import * as ia from './ia.js';
-import { PROCEDIMIENTOS_INICIALES, textoConsentimiento } from './consentimientos.js';
+import { PROCEDIMIENTOS_INICIALES, textoConsentimiento, faltantes, pedidoIA } from './consentimientos.js';
 import { ic } from './iconos.js';
 const modelo3d = () => import('./pie3d.js'); // se carga solo cuando se usa
 
@@ -114,9 +114,15 @@ function alertas(p) {
   return l.map(([c, t]) => `<span class="alerta ${c}">${esc(t)}</span>`).join('');
 }
 
+// Quien reservó solo con nombre y celular: su ficha se completa al llegar, antes de atenderlo
+async function registrado(p) {
+  if (!p.provisional) return p;
+  aviso('Primero completa su registro');
+  return formPaciente(p);
+}
 async function formPaciente(p = {}) {
   const a = p.antecedentes || {};
-  const d = await hoja(p.id ? 'Datos del paciente' : 'Nuevo paciente', `
+  const d = await hoja(p.provisional ? 'Registrar al paciente' : p.id ? 'Datos del paciente' : 'Nuevo paciente', `
     ${entrada('nombre', 'Nombres y apellidos', p.nombre, 'required autocomplete="off"')}
     <div class="fila2">${entrada('celular', 'Celular', p.celular, 'inputmode="tel"')}${entrada('dni', 'DNI', p.dni, 'inputmode="numeric"')}</div>
     <div class="fila2">${entrada('nacimiento', 'Nacimiento', p.nacimiento, 'type="date"')}
@@ -264,11 +270,11 @@ async function formCita(x = {}) {
   const fijo = x.pacienteId ? pacientes.find((p) => p.id === x.pacienteId) : null;
   const d = await hoja(x.id ? 'Cambiar cita' : 'Nueva cita', `
     ${fijo ? `<p class="paciente-fijo">${esc(fijo.nombre)}</p>` : `
+    <div class="segmento dos"><label><input type="radio" name="quien" value="registrado" ${x.quien === 'nuevo' ? '' : 'checked'}><span>Ya registrado</span></label><label><input type="radio" name="quien" value="nuevo" ${x.quien === 'nuevo' ? 'checked' : ''}><span>Paciente nuevo</span></label></div>
     <div id="buscarPac">${campo('Paciente', `<input name="paciente" list="listaPac" autocomplete="off" placeholder="Escribe el nombre" data-nombre="Paciente">`)}
-      <datalist id="listaPac">${pacientes.map((p) => `<option value="${esc(p.nombre)}${p.celular ? ' · ' + esc(p.celular) : ''}">`).join('')}</datalist>
-      <button type="button" class="enlace" id="esNuevo">Es un paciente nuevo: solo nombre y celular</button></div>
-    <div id="pacNuevo" hidden>${entrada('nuevoNombre', 'Nombre del paciente nuevo')}${entrada('nuevoCelular', 'Celular', '', 'inputmode="tel"')}
-      <button type="button" class="enlace" id="yaExiste">Buscar un paciente registrado</button></div>`}
+      <datalist id="listaPac">${pacientes.map((p) => `<option value="${esc(p.nombre)}${p.celular ? ' · ' + esc(p.celular) : ''}">`).join('')}</datalist></div>
+    <div id="pacNuevo" hidden>${entrada('nuevoNombre', 'Nombre y apellido', x.nuevoNombre, 'required autocomplete="off"')}${entrada('nuevoCelular', 'Celular', x.nuevoCelular, 'inputmode="tel" placeholder="Para el recordatorio por WhatsApp"')}
+      <p class="ayuda">Basta con esto para reservar. Su ficha se completa cuando llegue.</p></div>`}
     <div class="fila2">${entrada('fecha', 'Fecha', x.fecha || hoy(), 'type="date" required')}${entrada('hora', 'Hora', x.hora || '', 'type="time" required step="300"')}</div>
     ${campo('Servicio', `<select name="servicioId">${opcionesServicio(x.servicioId)}</select>`)}
     <div class="fila2">${entrada('duracion', 'Duración (min)', x.duracion || '', 'inputmode="numeric"')}${entrada('motivo', 'Motivo / nota', x.motivo)}</div>
@@ -277,26 +283,35 @@ async function formCita(x = {}) {
       const sel = f.elements.servicioId;
       sel.onchange = () => { const s = servicio(sel.value); if (s && !f.elements.duracion.value) f.elements.duracion.value = s.duracion || ''; };
       if (!fijo) {
-        $('#esNuevo', f).onclick = () => { $('#buscarPac', f).hidden = true; $('#pacNuevo', f).hidden = false; f.elements.nuevoNombre.focus(); };
-        $('#yaExiste', f).onclick = () => { $('#buscarPac', f).hidden = false; $('#pacNuevo', f).hidden = true; };
+        const ver = () => { const n = f.elements.quien.value === 'nuevo'; $('#buscarPac', f).hidden = n; $('#pacNuevo', f).hidden = !n; };
+        $$('[name=quien]', f).forEach((r) => (r.onchange = () => { ver(); f.elements[f.elements.quien.value === 'nuevo' ? 'nuevoNombre' : 'paciente'].focus(); })); ver();
       }
     },
   });
   if (!d) return;
-  let pacienteId = x.pacienteId;
+  let pacienteId = x.pacienteId, crear = null;
+  const datosCita = { fecha: d.fecha, hora: d.hora, servicioId: d.servicioId, duracion: d.duracion, motivo: d.motivo };
   if (!fijo) {
-    if (d.nuevoNombre) {
-      pacienteId = (await db.guardar('pacientes', { nombre: d.nuevoNombre, celular: d.nuevoCelular, provisional: true, antecedentes: {} })).id;
+    if (d.quien === 'nuevo') {
+      const cel = d.nuevoCelular.replace(/\D/g, '').slice(-9);
+      const ya = pacientes.find((p) => p.nombre.toLowerCase() === d.nuevoNombre.toLowerCase() || (cel.length === 9 && (p.celular || '').replace(/\D/g, '').slice(-9) === cel));
+      if (ya && confirm(`${ya.nombre} ya está en tus pacientes${ya.celular ? ' (' + ya.celular + ')' : ''}. ¿Es la misma persona?\n\nAceptar: usar su ficha. Cancelar: crear uno nuevo.`)) pacienteId = ya.id;
+      else crear = { nombre: d.nuevoNombre, celular: d.nuevoCelular, provisional: true, antecedentes: {} };
     } else {
       const elegido = pacientes.find((p) => `${p.nombre}${p.celular ? ' · ' + p.celular : ''}` === d.paciente) || pacientes.find((p) => p.nombre.toLowerCase() === d.paciente.toLowerCase());
-      if (!elegido) { aviso('Elige un paciente de la lista o marca «paciente nuevo»'); return formCita({ ...x, ...d }); }
+      if (!elegido) {
+        if (d.paciente) { aviso('No está registrado: agrega su celular'); return formCita({ ...x, ...datosCita, quien: 'nuevo', nuevoNombre: d.paciente }); }
+        aviso('Escribe el nombre del paciente'); return formCita({ ...x, ...datosCita });
+      }
       pacienteId = elegido.id;
     }
   }
-  const cita = { ...x, pacienteId, fecha: d.fecha, hora: d.hora, servicioId: d.servicioId, duracion: +d.duracion || servicio(d.servicioId)?.duracion || 30, motivo: d.motivo, estado: x.estado || 'pendiente' };
+  const { quien, nuevoNombre, nuevoCelular, ...previa } = x;
+  const cita = { ...previa, pacienteId, fecha: d.fecha, hora: d.hora, servicioId: d.servicioId, duracion: +d.duracion || servicio(d.servicioId)?.duracion || 30, motivo: d.motivo, estado: x.estado || 'pendiente' };
   if (x.id && (x.fecha !== d.fecha || x.hora !== d.hora)) cita.avisado = null;
   const choque = (await db.citasDe(cita.fecha)).find((o) => o.id !== cita.id && o.estado !== 'cancelada' && seCruzan(o, cita));
-  if (choque && !confirm(`A esa hora ya hay otra cita (${choque.hora}). ¿Guardar igual?`)) return;
+  if (choque && !confirm(`A esa hora ya hay otra cita (${choque.hora}). ¿Guardar igual?`)) return formCita({ ...x, ...datosCita, ...(crear ? { quien: 'nuevo', nuevoNombre: crear.nombre, nuevoCelular: crear.celular } : { pacienteId }) });
+  if (crear) cita.pacienteId = (await db.guardar('pacientes', crear)).id;
   await db.guardar('citas', cita);
   pedirPersistencia();
   diaAgenda = cita.fecha;
@@ -651,6 +666,7 @@ PEST.atenciones.despues = (p) => {
 };
 
 async function formAtencion(p, { cita } = {}) {
+  if (!(p = await registrado(p))) return;
   const [paquetes, atenciones] = await Promise.all([db.dePaciente('paquetes', p.id), db.dePaciente('atenciones', p.id)]);
   const activos = paquetes.filter((q) => q.estado !== 'terminado').map((q) => ({ q, e: estadoPaquete(q, atenciones.filter((a) => a.paqueteId === q.id)) }));
   const ultima = [...atenciones].sort((a, b) => b.fecha.localeCompare(a.fecha) || b.creado.localeCompare(a.creado))[0];
@@ -793,23 +809,62 @@ async function cobrar(pacienteId) {
 // ----- consentimientos -----
 // Catálogo editable: se guarda en los ajustes, así entra en las copias
 async function procedimientos() { return (await db.ajuste('procedimientos')) || structuredClone(PROCEDIMIENTOS_INICIALES); }
+const CAMPOS_PROC = ['nombre', 'que', 'objetivo', 'riesgos', 'medicamentos', 'alternativas', 'pronostico', 'recomendaciones', 'nota'];
+const fuentesHTML = (l = []) => (l.length ? `<h3>Fuentes consultadas por la IA</h3><ul class="fuentes">${l.map((u) => `<li><a href="${esc(u.url)}" target="_blank" rel="noopener noreferrer">${esc(u.titulo || u.url)}</a></li>`).join('')}</ul>` : '');
 async function formProcedimiento(x = {}) {
+  let fuentes = x.fuentes || [], conIA = false;
   const d = await hoja(x.id ? 'Editar procedimiento' : 'Añadir procedimiento', `
+    <div class="caja-ia"><label class="campo"><span>Cuéntale a la IA de qué se trata</span><textarea name="_ia" rows="3" placeholder="Ej.: retiro de un quiste mucoide en el dedo gordo, con anestesia local y un punto de sutura"></textarea></label>
+      <button type="button" class="btn ancho" id="redactarIA">${ic('chispa')}Buscar y redactar con IA</button>
+      <p class="ayuda">Busca en internet y llena los campos de abajo. No escribas datos del paciente.</p></div>
     ${entrada('nombre', 'Nombre', x.nombre, 'required placeholder="Ej.: Retiro de quiste mucoide"')}
     ${texto('que', 'En qué consiste, en palabras sencillas', x.que)}
+    ${texto('objetivo', 'Para qué se hace', x.objetivo)}
     ${texto('riesgos', 'Riesgos', x.riesgos, 'placeholder="Ej.: dolor, sangrado, infección, que vuelva a salir"')}
+    ${texto('medicamentos', 'Medicamentos previstos y sus efectos adversos', x.medicamentos, 'placeholder="Anestesia, antibióticos, analgésicos… Sin dosis"')}
     ${texto('alternativas', 'Alternativas', x.alternativas)}
+    ${texto('pronostico', 'Pronóstico', x.pronostico)}
+    ${texto('recomendaciones', 'Recomendaciones posteriores', x.recomendaciones)}
     ${marca('cirugia', 'Es un procedimiento quirúrgico', x.cirugia)}
-    ${entrada('nota', 'Recordatorio para ti (no sale en el documento)', x.nota)}
+    ${texto('nota', 'Recordatorio para ti (no sale en el documento)', x.nota, 'rows="2"')}
+    <div id="fuentesIA">${fuentesHTML(fuentes)}</div>
+    <div id="revisarIA" hidden><p class="recordatorio">La IA puede equivocarse o citar una página que no dice eso. Lee cada campo, abre las fuentes y corrige lo que no corresponda a tu técnica.</p>${marca('_revisado', 'Leí el texto, abrí las fuentes y estoy de acuerdo')}</div>
     ${x.id ? '<button type="button" class="enlace peligro-texto" id="quitarProc">Quitar de la lista</button>' : ''}`, {
-    alAbrir: (f) => $('#quitarProc', f)?.addEventListener('click', async () => {
-      if (!confirm(`¿Quitar «${x.nombre}» de la lista? Los consentimientos ya firmados no cambian.`)) return;
-      await db.ajuste('procedimientos', (await procedimientos()).filter((o) => o.id !== x.id));
-      f.cerrar(null); irA();
-    }),
+    alAbrir: (f) => {
+      $('#quitarProc', f)?.addEventListener('click', async () => {
+        if (!confirm(`¿Quitar «${x.nombre}» de la lista? Los consentimientos ya firmados no cambian.`)) return;
+        await db.ajuste('procedimientos', (await procedimientos()).filter((o) => o.id !== x.id));
+        f.cerrar(null); irA();
+      });
+      $('#redactarIA', f).onclick = async () => {
+        const de = [f.elements.nombre.value.trim(), f.elements._ia.value.trim()].filter(Boolean).join(': ');
+        if (de.length < 8) { f.elements._ia.focus(); return aviso('Cuéntale primero de qué se trata'); }
+        if (['que', 'riesgos', 'alternativas'].some((k) => f.elements[k].value.trim()) && !confirm('La IA va a reemplazar lo que ya está escrito en los campos. ¿Continuar?')) return;
+        if (!(await hayClaveIA())) return;
+        const b = $('#redactarIA', f); b.disabled = true; b.textContent = 'Redactando…';
+        try {
+          const alias = ia.crearAlias(await pacientesOrdenados());
+          const r = ia.leerJSON(await ia.preguntar([{ rol: 'user', texto: alias.ocultar(pedidoIA(de)) }], { json: true, buscar: true }));
+          if (!r?.que || !r?.riesgos) throw new Error('La respuesta no trae el consentimiento completo. En Gemini, copia toda la respuesta con el botón Copiar e inténtalo de nuevo.');
+          for (const k of CAMPOS_PROC) if (r[k]) f.elements[k].value = (Array.isArray(r[k]) ? r[k].join(', ') : String(r[k])).replace(/\*\*/g, '').trim();
+          f.elements.cirugia.checked = r.cirugia === true || r.cirugia === 'true';
+          fuentes = (Array.isArray(r.fuentes) ? r.fuentes : []).filter((u) => /^https?:\/\//i.test(u?.url)).map((u) => ({ titulo: String(u.titulo || '').slice(0, 160), url: String(u.url) })).slice(0, 10);
+          conIA = true;
+          $('#fuentesIA', f).innerHTML = fuentesHTML(fuentes) || '<p class="recordatorio">La IA no dio ninguna fuente. Pídele de nuevo o comprueba el contenido por tu cuenta antes de usarlo.</p>';
+          $('#revisarIA', f).hidden = false; f.elements._revisado.checked = false;
+          aviso('Listo: revisa cada campo'); f.elements.nombre.scrollIntoView({ block: 'center' });
+        } catch (e) { alert(e.message); }
+        b.disabled = false; b.innerHTML = ic('chispa') + 'Buscar y redactar con IA';
+      };
+      f.addEventListener('submit', (e) => {
+        if (!conIA || f.elements._revisado.checked) return;
+        e.preventDefault(); e.stopImmediatePropagation(); aviso('Marca que revisaste el texto y las fuentes'); $('#revisarIA', f).scrollIntoView({ block: 'center' });
+      }, { capture: true });
+    },
   });
   if (!d) return null;
-  const nuevo = { ...x, ...d, id: x.id || db.nuevoId() };
+  delete d._ia; delete d._revisado;
+  const nuevo = { ...x, ...d, fuentes, ...(conIA ? { revisado: hoy() } : {}), id: x.id || db.nuevoId() };
   const lista = await procedimientos();
   const i = lista.findIndex((o) => o.id === nuevo.id);
   i < 0 ? lista.push(nuevo) : (lista[i] = nuevo);
@@ -820,9 +875,9 @@ async function formProcedimiento(x = {}) {
 vistas.consentimientos = async () => {
   const lista = await procedimientos();
   return `<a href="#/mas" class="volver">${ic('atras')}Más</a><h1>Consentimientos</h1>
-    <p class="ayuda">Los procedimientos que puedes elegir al hacer firmar un consentimiento. Los textos son borradores: ajústalos a tu técnica y, si puedes, hazlos revisar por un asesor legal.</p>
+    <p class="ayuda">Los procedimientos que puedes elegir al hacer firmar un consentimiento. Toca uno para completarlo o redactarlo con la IA. Son borradores: ajústalos a tu técnica y, si puedes, hazlos revisar por un asesor legal.</p>
     <button class="btn primario ancho" id="nuevoProc">${ic('mas')}Añadir procedimiento</button>
-    <div class="lista">${lista.map((x) => `<button class="linea" data-proc="${x.id}"><div><b>${esc(x.nombre)}</b><small>${esc(x.que || 'Falta explicar en qué consiste')}</small></div>${x.cirugia ? '<span class="alerta agua">Quirúrgico</span>' : ''}</button>`).join('')}</div>`;
+    <div class="lista">${lista.map((x) => `<button class="linea" data-proc="${x.id}"><div><b>${esc(x.nombre)}</b><small>${esc(x.que || 'Falta explicar en qué consiste')}</small>${faltantes(x).length ? `<small class="falta">Falta: ${faltantes(x).join(', ')}</small>` : ''}</div>${x.cirugia ? '<span class="alerta agua">Quirúrgico</span>' : ''}</button>`).join('')}</div>`;
 };
 vistas.consentimientos.despues = async () => {
   const lista = await procedimientos();
@@ -833,12 +888,14 @@ const horaDe = (iso) => (iso ? new Date(iso).toLocaleTimeString('es-PE', { hour:
 PEST.documentos = async (p) => {
   const docs = (await db.dePaciente('consentimientos', p.id)).sort((a, b) => b.creado.localeCompare(a.creado));
   const archivos = (await db.dePaciente('fotos', p.id)).filter((f) => f.clase === 'archivo').sort((a, b) => b.creado.localeCompare(a.creado));
+  const firmado = (d) => archivos.find((f) => f.consId === d.id);
   return `<button class="btn primario ancho" id="nuevoCons">${ic('firma')}Nuevo consentimiento informado</button>
     ${docs.map((d) => `<article class="bloque consentimiento"><header><h2>${esc(d.procedimiento)}</h2><small>${fechaCorta(d.fecha)}, ${horaDe(d.creado)}</small></header>
       ${d.revocado ? `<p class="correccion"><b>Retirado el ${fechaCorta(d.revocado.fecha)}.</b> ${esc(d.revocado.motivo)}</p>` : ''}
-      <details class="plegable"><summary>Leer el documento</summary><p class="texto-legal">${esc(d.texto).replace(/\n/g, '<br>')}</p></details>
-      <figure class="firma"><img src="${d.firma}" alt="Firma"><figcaption>${esc(d.firmante)}${d.dniFirmante ? ', DNI ' + esc(d.dniFirmante) : ''}${d.parentesco ? ', ' + esc(d.parentesco.toLowerCase()) : ''}</figcaption></figure>
-      <div class="pie-doc"><button class="enlace" data-imprimir-doc="${d.id}">Imprimir o guardar en PDF</button>${d.revocado ? '' : `<button class="enlace peligro-texto" data-revocar="${d.id}">El paciente lo retiró</button>`}</div></article>`).join('') || `<div class="vacio-guia">${ic('firma')}<p>Aún no hay consentimientos firmados.</p></div>`}
+      <details class="plegable"><summary>Leer el documento</summary><div class="texto-legal">${docHTML(d.texto)}</div></details>
+      ${d.enPapel ? (firmado(d) ? `<p class="recordatorio">Firmado en papel. <button class="enlace" data-abrir="${firmado(d).id}">Ver el documento firmado</button></p>` : `<p class="banda">Falta la firma y la huella en papel.</p><label class="btn ancho">${ic('clip')}Guardar foto del documento firmado<input type="file" accept="image/*,application/pdf" data-firmado="${d.id}" hidden></label>`) : ''}
+      <figure class="firma">${d.firma ? `<img src="${d.firma}" alt="Firma">` : ''}<figcaption>${esc(d.firmante)}${d.dniFirmante ? ', DNI ' + esc(d.dniFirmante) : ''}${d.parentesco ? ', ' + esc(d.parentesco.toLowerCase()) : ''}</figcaption></figure>
+      <div class="pie-doc"><button class="enlace" data-imprimir-doc="${d.id}">Imprimir o guardar en PDF</button>${d.revocado ? '' : `<button class="enlace peligro-texto" data-revocar="${d.id}">El paciente lo retiró</button>`}</div></article>`).join('') || `<div class="vacio-guia">${ic('firma')}<p>Aún no hay consentimientos.</p></div>`}
     <section class="bloque"><header><h2>Archivos</h2></header>
       ${archivos.map((f) => `<div class="linea"><div><b>${esc(f.nombre)}</b><small>${fechaCorta(f.fecha)}, ${mb(f.blob.size)}</small></div><button class="enlace" data-abrir="${f.id}">Abrir</button><button class="enlace peligro-texto" data-borrar="${f.id}">Borrar</button></div>`).join('') || '<p class="ayuda">Radiografías, análisis o informes en PDF o imagen.</p>'}
       <label class="btn ancho">${ic('clip')}Adjuntar archivo<input type="file" accept="application/pdf,image/*" id="subirArchivo" hidden></label></section>`;
@@ -852,6 +909,15 @@ PEST.documentos.despues = (p) => {
     const c = await db.uno('consentimientos', b.dataset.revocar);
     c.revocado = { fecha: hoy(), motivo: d.motivo };
     await db.guardar('consentimientos', c); irA();
+  }));
+  $$('[data-firmado]').forEach((i) => (i.onchange = async () => {
+    const f = i.files[0];
+    if (!f) return;
+    if (f.size > 10 * 1048576 && !f.type.startsWith('image/')) return aviso('El archivo pasa de 10 MB. Usa uno más liviano.');
+    const blob = f.type.startsWith('image/') ? await reducirImagen(f, 1800) : f.slice(0, f.size, f.type);
+    const c = await db.uno('consentimientos', i.dataset.firmado);
+    await db.guardar('fotos', { pacienteId: p.id, clase: 'archivo', consId: c.id, fecha: hoy(), nombre: `Consentimiento firmado: ${c.procedimiento}`, blob });
+    aviso('Documento firmado guardado'); irA();
   }));
   $('#subirArchivo').onchange = async (e) => {
     const f = e.target.files[0];
@@ -869,7 +935,12 @@ PEST.documentos.despues = (p) => {
   }));
   $$('[data-borrar]').forEach((b) => (b.onclick = async () => { if (confirm('¿Borrar este archivo del celular? No se puede recuperar salvo desde una copia.')) { await db.borrar('fotos', b.dataset.borrar); irA(); } }));
 };
+// Texto del documento a HTML: títulos en mayúsculas y etiquetas en negrita
+function docHTML(t) {
+  return esc(t).split('\n').map((l) => !l.trim() ? '' : /^[A-ZÁÉÍÓÚÑ ]{5,}(:|$)/.test(l) ? `<h3>${l}</h3>` : `<p>${l.replace(/^([A-ZÁÉÍÓÚÑ][^:.]{3,48}):/, '<b>$1:</b>')}</p>`).join('');
+}
 async function formConsentimiento(p) {
+  if (!(p = await registrado(p))) return;
   const c = await centro(), anios = edad(p.nacimiento), menor = anios != null && anios < 18;
   let lista = await procedimientos(), vacio = true, firma = '', tocado = false;
   // servicios propios que no están en el catálogo
@@ -879,29 +950,39 @@ async function formConsentimiento(p) {
   const d = await hoja('Consentimiento informado', `
     <h3>Procedimiento</h3>
     <div class="chips" id="procs">${fichas()}</div>
-    <button type="button" class="enlace" id="otroProc">${ic('mas')}Añadir otro procedimiento</button>
+    <button type="button" class="enlace" id="otroProc">${ic('chispa')}Añadir otro o redactarlo con IA</button>
     <div id="notasProc"></div>
     ${entrada('zona', 'Pie y dedo', '', 'placeholder="Ej.: pie derecho, hallux"')}
     ${texto('texto', 'Documento (puedes editarlo)', '', 'rows="12" data-nombre="Documento"')}
     <button type="button" class="enlace" id="rehacer" hidden>Volver a armar el texto</button>
     <p class="ayuda">Es un borrador. Explícalo de palabra y ajústalo a tu práctica antes de pedir la firma.</p>
     <h3>Firma</h3>
+    <div class="segmento dos"><label><input type="radio" name="modoFirma" value="papel" checked><span>En papel, con huella</span></label><label><input type="radio" name="modoFirma" value="pantalla"><span>En la pantalla</span></label></div>
+    <p class="ayuda" id="ayudaFirma"></p>
     ${menor ? '<p class="banda">El paciente es menor de edad: firma su madre, padre o tutor legal.</p>' : ''}
     <div class="fila2">${entrada('firmante', 'Nombre de quien firma', menor ? '' : p.nombre, 'required')}${entrada('dniFirmante', 'DNI', menor ? '' : p.dni, 'inputmode="numeric"')}</div>
     ${campo('Firma como', `<select name="parentesco">${opciones(menor ? ['Madre', 'Padre', 'Tutor legal'] : [['', 'El paciente'], 'Representante', 'Tutor legal'])}</select>`)}
-    <canvas class="lienzo-firma" width="600" height="220" aria-label="Firma con el dedo aquí"></canvas>
-    <button type="button" class="enlace" id="limpiarFirma">Borrar firma</button>`, {
-    boton: 'Guardar firmado',
+    <div id="cajaFirma" hidden><canvas class="lienzo-firma" width="600" height="220" aria-label="Firma con el dedo aquí"></canvas>
+    <button type="button" class="enlace" id="limpiarFirma">Borrar firma</button></div>`, {
+    boton: 'Guardar e imprimir',
     alAbrir: (f) => {
       const elegidos = () => leer(f).procs?.map((id) => todosProc().find((x) => x.id === id)).filter(Boolean) || [];
       const armar = (forzar) => {
         const e = elegidos();
-        $('#notasProc', f).innerHTML = [e.some((x) => x.cirugia) && 'Procedimiento quirúrgico: confirma que tu título, tu local y la norma vigente te permiten realizarlo.', ...e.map((x) => x.nota && `${x.nombre}: ${x.nota}`)].filter(Boolean).map((t) => `<p class="recordatorio">${esc(t)}</p>`).join('');
+        $('#notasProc', f).innerHTML = [e.some((x) => x.cirugia) && 'Procedimiento quirúrgico: confirma que tu título, tu local y la norma vigente te permiten realizarlo.', ...e.map((x) => x.nota && `${x.nombre}: ${x.nota}`), ...e.map((x) => faltantes(x).length && `${x.nombre}: falta ${faltantes(x).join(', ')}. Complétalo en Más → Consentimientos o con la IA.`)].filter(Boolean).map((t) => `<p class="recordatorio">${esc(t)}</p>`).join('');
         if (tocado && !forzar) return void ($('#rehacer', f).hidden = false);
         tocado = false; $('#rehacer', f).hidden = true;
-        f.elements.texto.value = e.length ? textoConsentimiento({ centro: c, paciente: p, edad: anios, procedimientos: e, zona: f.elements.zona.value.trim() }) : '';
+        f.elements.texto.value = e.length ? textoConsentimiento({ centro: c, paciente: p, edad: anios, procedimientos: e, zona: f.elements.zona.value.trim(), firmante: f.elements.firmante.value.trim(), dniFirmante: f.elements.dniFirmante.value.trim(), parentesco: f.elements.parentesco.value }) : '';
       };
       $('#procs', f).onchange = () => armar(); f.elements.zona.onchange = () => armar();
+      for (const k of ['firmante', 'dniFirmante', 'parentesco']) f.elements[k].onchange = () => armar();
+      const papel = () => f.elements.modoFirma.value === 'papel';
+      const verFirma = () => {
+        $('#cajaFirma', f).hidden = papel();
+        $('#ayudaFirma', f).textContent = papel() ? 'Se imprime con espacio para firma, huella y sello. Después guarda aquí la foto del documento firmado.' : 'La norma del MINSA pide firma a mano en papel o firma digital certificada. La firma con el dedo no la reemplaza: úsala solo como respaldo.';
+        $('footer .btn', f).textContent = papel() ? 'Guardar e imprimir' : 'Guardar firmado';
+      };
+      $$('[name=modoFirma]', f).forEach((r) => (r.onchange = verFirma)); verFirma();
       f.elements.texto.oninput = () => (tocado = true);
       $('#rehacer', f).onclick = () => armar(true);
       $('#otroProc', f).onclick = async () => {
@@ -919,17 +1000,18 @@ async function formConsentimiento(p) {
       cv.onpointerup = () => (dibujando = false);
       $('#limpiarFirma', f).onclick = () => { ctx.clearRect(0, 0, cv.width, cv.height); vacio = true; };
       f.addEventListener('submit', (e) => {
-        const falta = !elegidos().length ? ['Elige el procedimiento', $('#procs', f)] : !f.elements.texto.value.trim() ? ['Falta el texto del documento', f.elements.texto] : vacio ? ['Falta la firma', cv] : null;
+        const falta = !elegidos().length ? ['Elige el procedimiento', $('#procs', f)] : !f.elements.texto.value.trim() ? ['Falta el texto del documento', f.elements.texto] : !papel() && vacio ? ['Falta la firma', cv] : null;
         if (falta) { e.preventDefault(); e.stopImmediatePropagation(); aviso(falta[0]); falta[1].scrollIntoView({ block: 'center' }); return; }
-        firma = cv.toDataURL('image/png');
+        firma = papel() ? '' : cv.toDataURL('image/png');
       }, { capture: true });
     },
   });
-  if (!d || !firma) return;
+  if (!d) return;
   const nombres = d.procs.map((id) => todosProc().find((x) => x.id === id)?.nombre).filter(Boolean).join(' y ');
-  await db.guardar('consentimientos', { pacienteId: p.id, fecha: hoy(), procedimiento: nombres, zona: d.zona, texto: d.texto, firmante: d.firmante, dniFirmante: d.dniFirmante, parentesco: d.parentesco, firma });
+  const doc = await db.guardar('consentimientos', { pacienteId: p.id, fecha: hoy(), edad: anios, enPapel: d.modoFirma === 'papel', procedimiento: nombres, zona: d.zona, texto: d.texto, firmante: d.firmante, dniFirmante: d.dniFirmante, parentesco: d.parentesco, firma });
   aviso('Consentimiento guardado');
   irA();
+  if (doc.enPapel) imprimirDoc(doc);
 }
 
 // ----- impresión -----
@@ -958,10 +1040,17 @@ async function imprimirHistoria(p) {
     <p class="imp-firma">Firma y sello</p>`);
 }
 async function imprimirDoc(d) {
-  imprimirHTML(`${await cabeceraImpresion()}<h1>Consentimiento informado</h1><h2>${esc(d.procedimiento)}</h2><p>${fechaCorta(d.fecha)}, ${horaDe(d.creado)}</p>
-    ${d.revocado ? `<p><b>Retirado el ${fechaCorta(d.revocado.fecha)}:</b> ${esc(d.revocado.motivo)}</p>` : ''}
-    <p>${esc(d.texto).replace(/\n/g, '<br>')}</p>
-    <div class="imp-firmas"><figure class="firma"><img src="${d.firma}" alt=""><figcaption>${esc(d.firmante)}${d.dniFirmante ? '<br>DNI ' + esc(d.dniFirmante) : ''}${d.parentesco ? '<br>' + esc(d.parentesco) : ''}</figcaption></figure><p class="imp-firma">Firma y sello del profesional</p></div>`);
+  const [c, p] = await Promise.all([centro(), db.uno('pacientes', d.pacienteId)]);
+  const celda = (k, v, ancho = 1) => `<th>${k}</th><td colspan="${ancho}">${esc(v || '')}</td>`;
+  const id = `<p class="imp-id">${esc([d.procedimiento, p?.nombre, fechaCorta(d.fecha)].filter(Boolean).join(', '))}</p>`;
+  const linea = (t, v = '') => `<p class="imp-dato"><span>${t}</span><i>${esc(v)}</i></p>`;
+  imprimirHTML(`${await cabeceraImpresion()}<div class="imp-cons"><h1>Consentimiento informado</h1>
+    <table class="imp-tabla"><tbody><tr>${celda('Procedimiento', d.procedimiento, 3)}</tr><tr>${celda('Paciente', p?.nombre)}${celda('Edad', d.edad != null ? `${d.edad} años` : '')}</tr><tr>${celda('DNI', p?.dni)}${celda('Historia clínica N.º', p?.dni)}</tr><tr>${celda('Fecha y hora', `${fechaCorta(d.fecha)}, ${horaDe(d.creado)}`, 3)}</tr></tbody></table>
+    <div class="imp-texto">${docHTML(d.texto)}</div>
+    <div class="imp-cierre"><div class="imp-persona"><b>${d.parentesco ? 'Representante legal' : 'Paciente'}</b><div class="imp-caja"><div class="imp-rub">${d.firma ? `<img src="${d.firma}" alt="">` : 'Firma'}</div><div class="imp-huella">Huella digital</div></div>${linea('Nombre', d.firmante)}${linea('DNI', d.dniFirmante)}${d.parentesco ? linea('Vínculo', d.parentesco) : ''}</div>
+      <div class="imp-persona"><b>Profesional responsable</b><div class="imp-caja"><div class="imp-rub">Firma y sello</div></div>${linea('Nombre', c.especialista)}${linea('Colegiatura', c.colegiatura)}</div></div>
+    <section class="imp-revoca"><h3>Negativa o retiro del consentimiento</h3>${id}${d.revocado ? `<p><b>Retirado el ${fechaCorta(d.revocado.fecha)}.</b> ${esc(d.revocado.motivo)}</p>` : '<p>Después de recibir la información, decido: &nbsp; (&nbsp;&nbsp;&nbsp;) no autorizar &nbsp; (&nbsp;&nbsp;&nbsp;) retirar mi autorización. Me explicaron las consecuencias de esta decisión.</p>'}
+      <div class="imp-linea2">${linea('Fecha y hora')}${linea('Firma')}${linea('DNI')}</div></section></div>`);
 }
 
 // ---------- caja ----------
@@ -1013,7 +1102,7 @@ async function formGasto(g = {}) {
 }
 
 // ---------- más ----------
-const VERSION_APP = '8'; // igual que el número de VERSION en sw.js
+const VERSION_APP = '9'; // igual que el número de VERSION en sw.js
 let eventoInstalar = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); eventoInstalar = e; });
 vistas.mas = async () => {

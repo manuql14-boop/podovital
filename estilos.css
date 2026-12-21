@@ -301,7 +301,30 @@ ol { padding-left: 20px; } ol li { margin: 6px 0; }
 }
 
 /* impresión: solo la historia o el documento */
+#aviso, .aviso { pointer-events: none; }
+.segmento.dos label { padding: 0; cursor: pointer; }
+.segmento.dos input { position: absolute; opacity: 0; }
+.segmento.dos span { display: block; padding: 10px 6px; border-radius: 10px; }
+.segmento.dos input:checked + span { background: #fff; color: var(--gris-osc); box-shadow: 0 1px 3px rgba(28, 40, 54, .18); }
+.segmento.dos input:focus-visible + span { outline: 3px solid var(--agua); }
+.fuentes { padding-left: 18px; font-size: .9rem; } .fuentes li { margin: 6px 0; overflow-wrap: anywhere; }
+.linea small.falta { color: var(--naranja-osc); display: block; background: none; padding: 0; }
+.texto-legal h3 { font-size: .82rem; margin: 14px 0 4px; color: var(--gris-osc); } .texto-legal p { margin: 4px 0; }
+
 @media print {
+  @page { size: A4; margin: 12mm 16mm; }
+  .imp-cons { font-size: 9.5pt; line-height: 1.34; }
+  .imp-id { font-size: 8.5pt; color: #444; margin: 2px 0; }
+  #impresion .imp-cons h1 { text-align: center; font-size: 15pt; margin: 4px 0 10px; }
+  #impresion .imp-cons h3 { font-size: 10pt; margin: 8px 0 2px; padding-bottom: 1px; border-bottom: 1px solid #999; break-after: avoid; color: #000; }
+  .imp-texto p { margin: 2px 0; text-align: justify; orphans: 3; widows: 3; }
+  .imp-tabla { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
+  .imp-tabla th, .imp-tabla td { border: 1px solid #999; padding: 3px 8px; text-align: left; } .imp-tabla th { width: 19%; background: #F1F3F5; font-weight: 600; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .imp-cierre { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 12px; break-inside: avoid; }
+  .imp-caja { display: flex; gap: 8px; height: 80px; margin: 4px 0; } .imp-rub { flex: 1; border: 1px solid #777; display: flex; align-items: flex-end; justify-content: center; font-size: 8pt; color: #555; padding: 3px; } .imp-rub img { max-width: 100%; max-height: 70px; }
+  .imp-huella { width: 70px; border: 1px solid #777; display: flex; align-items: flex-end; justify-content: center; text-align: center; font-size: 7.5pt; color: #555; padding: 3px; }
+  .imp-dato { display: flex; gap: 6px; margin: 5px 0; font-size: 9pt; } .imp-dato i { flex: 1; font-style: normal; border-bottom: 1px solid #777; min-height: 14px; }
+  .imp-revoca { margin-top: 16px; break-inside: avoid; } .imp-linea2 { display: grid; grid-template-columns: 1fr 1.4fr 1fr; gap: 14px; margin-top: 18px; }
   body { background: #fff; }
   body > *:not(#impresion) { display: none !important; }
   #impresion { display: block; font-size: 11pt; color: #000; }

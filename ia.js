@@ -20,7 +20,7 @@ let puente; // lo pone app.js: muestra la consulta y devuelve la respuesta pegad
 export function usarPuente(f) { puente = f; }
 export function textoParaPlan(mensajes, sistema, json) {
   const previos = mensajes.slice(0, -1).map((m) => `${m.rol === 'user' ? 'Especialista' : 'Asistente'}: ${m.texto}`).join('\n\n');
-  return `${sistema}${previos ? `\n\nCONVERSACIÓN ANTERIOR:\n${previos}` : ''}\n\nCONSULTA:\n${mensajes.at(-1).texto}${json ? '\n\nResponde solo con el JSON, sin explicación.' : ''}`;
+  return `${sistema}${previos ? `\n\nCONVERSACIÓN ANTERIOR:\n${previos}` : ''}\n\nCONSULTA:\n${mensajes.at(-1).texto}${json ? '\n\nResponde solo con el JSON, dentro de un bloque de código.' : ''}`;
 }
 
 // ---------- anonimizar ----------
@@ -74,7 +74,7 @@ async function elegirModelo(k) {
 }
 
 // mensajes: [{ rol: 'user'|'model', texto }]
-export async function preguntar(mensajes, { sistema = REGLAS, json = false } = {}) {
+export async function preguntar(mensajes, { sistema = REGLAS, json = false, buscar = false } = {}) {
   if ((await modo()) === 'plan') {
     const t = await puente(textoParaPlan(mensajes, sistema, json));
     if (!t?.trim()) throw new Error('Consulta cancelada: no se pegó ninguna respuesta.');
@@ -86,7 +86,8 @@ export async function preguntar(mensajes, { sistema = REGLAS, json = false } = {
   const cuerpo = {
     systemInstruction: { parts: [{ text: sistema }] },
     contents: mensajes.map((m) => ({ role: m.rol, parts: [{ text: m.texto }] })),
-    generationConfig: json ? { responseMimeType: 'application/json' } : {},
+    // con búsqueda no se puede forzar el formato JSON: se pide en el texto
+    ...(buscar ? { tools: [{ google_search: {} }] } : { generationConfig: json ? { responseMimeType: 'application/json' } : {} }),
   };
   let modelo = (await db.ajuste('iaModelo')) || MODELO_INICIAL;
   let texto;
@@ -109,6 +110,7 @@ function traducir(e) {
 }
 
 export function leerJSON(texto) {
+  texto = texto.replace(/\s*\[cite[^\]]*\]/g, '');
   const limpio = texto.slice(texto.indexOf('{'), texto.lastIndexOf('}') + 1); // ignora comillas o texto alrededor
   try { return JSON.parse(limpio); } catch { return null; }
 }
