@@ -2,6 +2,7 @@ import * as db from './db.js';
 import { riesgoIWGDF, FUENTE_IWGDF, RIESGOS, cent, soles, saldo, hoy, sumarDias, sumarMeses, edad, enlaceWhatsApp, estadoPaquete } from './logica.js';
 import { HALLAZGOS, hallazgo, dibujar, puntoDelToque } from './podograma.js';
 import { libro } from './excel.js';
+import * as ia from './ia.js';
 
 // ---------- utilidades de pantalla ----------
 const $ = (s, r = document) => r.querySelector(s);
@@ -403,6 +404,7 @@ PEST.resumen = async (p) => {
         ${[['Nacimiento', p.nacimiento && fechaCorta(p.nacimiento)], ['Dirección', p.direccion], ['Ocupación', p.ocupacion], ['Calzado', p.calzado], ['Actividad física', p.deporte], ['Medicación', a.medicacion], ['Otros antecedentes', a.otros], ['Nota interna', p.nota]].filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('') || '<dd class="vacio">Sin datos adicionales.</dd>'}
       </dl></section>
     ${ultima ? `<section class="bloque"><header><h2>Última atención</h2><a href="#/paciente/${p.id}/atenciones">Ver todas</a></header>${tarjetaAtencion(ultima)}</section>` : ''}
+    <button class="btn ancho boton-ia" id="resumenIA">✨ Resumen del paciente con IA</button>
     <button class="btn ancho" id="imprimir">Imprimir o guardar la historia en PDF</button>`;
 };
 PEST.resumen.despues = (p) => {
@@ -410,6 +412,7 @@ PEST.resumen.despues = (p) => {
   $('#agendar').onclick = () => formCita({ pacienteId: p.id, fecha: hoy() });
   $('#editar').onclick = async () => { if (await formPaciente(p)) irA(); };
   $('#imprimir').onclick = () => imprimirHistoria(p);
+  $('#resumenIA').onclick = () => resumenIA(p);
 };
 
 // ----- evaluación podológica -----
@@ -432,6 +435,7 @@ function ladoForm(lado, v = {}) {
 PEST.evaluacion = async (p) => {
   const evals = (await db.dePaciente('evaluaciones', p.id)).sort((a, b) => b.fecha.localeCompare(a.fecha) || b.creado.localeCompare(a.creado));
   return `<button class="btn primario ancho" id="nuevaEval">Nueva evaluación</button>
+    ${evals.length ? '<button class="btn ancho boton-ia" id="apoyoIA">✨ Apoyo clínico con IA (última evaluación)</button>' : ''}
     ${evals.map((e) => `<article class="bloque eval">
       <header><h2>${fechaCorta(e.fecha)}</h2>${e.riesgo != null ? `<span class="riesgo r${e.riesgo}">Riesgo ${RIESGOS[e.riesgo].nombre.toLowerCase()}</span>` : ''}</header>
       ${e.motivo ? `<p><b>Motivo:</b> ${esc(e.motivo)}</p>` : ''}
@@ -443,7 +447,7 @@ PEST.evaluacion = async (p) => {
       ${e.diagnostico ? `<p><b>Impresión / plan:</b> ${esc(e.diagnostico)}</p>` : ''}
     </article>`).join('') || '<p class="vacio">Sin evaluaciones. La evaluación registra uñas, piel, sensibilidad, pulsos, pisada y el podograma.</p>'}`;
 };
-PEST.evaluacion.despues = (p) => { $('#nuevaEval').onclick = () => formEvaluacion(p); };
+PEST.evaluacion.despues = (p) => { $('#nuevaEval').onclick = () => formEvaluacion(p); $('#apoyoIA')?.addEventListener('click', () => apoyoIA(p)); };
 function leyendaMarcas(m = []) {
   return m.length ? `<ol class="leyenda">${m.map((x) => `<li><i style="background:${hallazgo(x.tipo).color}"></i>${esc(hallazgo(x.tipo).nombre)} (${x.pie === 'der' ? 'D' : 'I'})${x.nota ? ': ' + esc(x.nota) : ''}</li>`).join('')}</ol>` : '';
 }
@@ -570,6 +574,8 @@ async function formAtencion(p, { cita } = {}) {
     <div id="bloqueServicio">${campo('Servicio', `<select name="servicioId">${opcionesServicio(paqDeCita ? '' : cita?.servicioId)}</select>`)}
       <p class="ayuda" id="notaPaquete" hidden>Es un servicio por paquete: se abrirá el paquete y esta será la sesión 1.</p>
       ${entrada('precio', 'Precio (S/)', '', 'inputmode="decimal"')}</div>
+    <div class="caja-ia"><label class="campo"><span>✨ Dictado rápido (opcional)</span><textarea name="_dictado" rows="3" placeholder="Toca el micrófono del teclado y cuenta la atención. La IA lo ordena en los campos de abajo."></textarea></label>
+      <button type="button" class="btn ancho" id="ordenarIA">Ordenar con IA</button></div>
     ${texto('motivo', 'Motivo / síntomas', cita?.motivo || '')}
     ${texto('procedimiento', 'Procedimiento realizado')}
     ${texto('indicaciones', 'Indicaciones al paciente')}
@@ -591,6 +597,7 @@ async function formAtencion(p, { cita } = {}) {
       f.elements.servicioId.onchange = ajustar;
       f.elements.paqueteId && (f.elements.paqueteId.onchange = ajustar);
       ajustar();
+      $('#ordenarIA', f).onclick = () => ordenarNota(f, p);
     },
   });
   if (!d) return;
@@ -829,6 +836,7 @@ vistas.mas = async () => {
       <a href="#/servicios"><b>Servicios y precios</b><small>Lo que ofreces, duración, paquetes</small></a>
       <a href="#/centro"><b>Datos del centro</b><small>Especialista, colegiatura, dirección</small></a>
       <a href="#/copia"><b>Copia y Excel</b><small>Guardar, recuperar o exportar los datos</small></a>
+      <a href="#/ia"><b>✨ Inteligencia artificial</b><small>Asistente con Gemini: agenda, notas, resúmenes</small></a>
       <a href="#/seguridad"><b>Bloqueo con PIN</b><small>Pide un código al abrir</small></a>
       ${instalada ? '' : '<a href="#/instalar"><b>Instalar en el celular</b><small>Ícono en la pantalla de inicio</small></a>'}
     </nav>
@@ -996,6 +1004,165 @@ vistas.instalar = async () => {
 };
 vistas.instalar.despues = () => { $('#instalarYa')?.addEventListener('click', async () => { eventoInstalar.prompt(); await eventoInstalar.userChoice; eventoInstalar = null; irA(); }); };
 
+// ---------- inteligencia artificial ----------
+const sinEtiquetas = (h) => h.replace(/<br>/g, '\n').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+// texto de la IA a HTML seguro (negritas, listas, saltos)
+function formatoIA(t) {
+  return esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').split('\n').map((l) => /^\s*[-*•]\s+/.test(l) ? `<li>${l.replace(/^\s*[-*•]\s+/, '')}</li>` : l.trim() ? `<p>${l}</p>` : '').join('').replace(/(<li>.*?<\/li>)+/g, (m) => `<ul>${m}</ul>`);
+}
+const AVISO_IA = '<p class="fuente">Generado con IA (Gemini). Puede equivocarse: revisa antes de usarlo. No reemplaza tu criterio.</p>';
+async function hayClaveIA() {
+  if (await ia.clave()) return true;
+  if (confirm('Para usar la IA primero hay que pegar tu clave de Gemini. ¿Ir a configurarla?')) location.hash = '#/ia';
+  return false;
+}
+function alertasTexto(p) {
+  const a = p.antecedentes || {};
+  return [a.diabetes && 'diabetes ' + (a.tipoDiabetes || ''), a.hta && 'hipertensión', a.anticoagulantes && 'anticoagulado', a.circulacion && 'problema circulatorio', a.alergias && 'alergias: ' + a.alergias, a.medicacion && 'medicación: ' + a.medicacion, a.otros && 'otros: ' + a.otros].filter(Boolean).join('; ') || 'sin antecedentes registrados';
+}
+async function historiaTexto(p, alias) {
+  const [evals, atenciones, paquetes] = await Promise.all(['evaluaciones', 'atenciones', 'paquetes'].map((t) => db.dePaciente(t, p.id)));
+  const e = edad(p.nacimiento);
+  const l = [`${alias.de(p.id)}: ${e != null ? e + ' años' : 'edad no registrada'}${p.sexo ? ', ' + (p.sexo === 'F' ? 'mujer' : 'varón') : ''}. Calzado: ${p.calzado || '—'}. Actividad: ${p.deporte || '—'}. Ocupación: ${p.ocupacion || '—'}.`, `Antecedentes: ${alertasTexto(p)}.`];
+  for (const v of evals.sort((a, b) => a.fecha.localeCompare(b.fecha))) {
+    l.push(`\nEvaluación ${v.fecha}: motivo ${v.motivo || '—'}. Podograma: ${(v.marcas || []).map((m) => `${hallazgo(m.tipo).nombre} pie ${m.pie === 'der' ? 'derecho' : 'izquierdo'}`).join(', ') || 'sin marcas'}. ${sinEtiquetas(resumenLado('der', v.der))} ${sinEtiquetas(resumenLado('izq', v.izq))} Pisada: ${v.pisada || '—'}. Biomecánica: ${v.biomecanica || '—'}. Factores IWGDF: ${Object.entries(v.factores || {}).filter(([, x]) => x).map(([k]) => k).join(', ') || 'ninguno marcado'}${v.riesgo != null ? `; riesgo ${RIESGOS[v.riesgo].nombre}` : ''}. Impresión: ${v.diagnostico || '—'}.`);
+  }
+  for (const a of atenciones.sort((x, y) => x.fecha.localeCompare(y.fecha))) l.push(`Atención ${a.fecha} (${nombreServicio(a.servicioId)}${a.sesion ? ', sesión ' + a.sesion : ''}): motivo ${a.motivo || '—'}; procedimiento ${a.procedimiento || '—'}; indicaciones ${a.indicaciones || '—'}${a.proximoControl ? '; próximo control ' + a.proximoControl : ''}${(a.correcciones || []).map((c) => '; corrección: ' + c.texto).join('')}.`);
+  for (const q of paquetes) l.push(`Paquete ${q.nombre}: ${atenciones.filter((a) => a.paqueteId === q.id).length} de ${q.sesiones} sesiones, ${q.estado === 'terminado' ? 'terminado' : 'en curso'}.`);
+  return alias.ocultar(l.join('\n'));
+}
+async function mostrarIA(titulo, promesa, alias) {
+  const fondo = hoja(titulo, `<div class="respuesta-ia"><p class="pensando">✨ Pensando…</p></div>`, { boton: null });
+  const caja = () => [...document.querySelectorAll('.respuesta-ia')].at(-1);
+  try { const t = await promesa; caja() && (caja().innerHTML = formatoIA(alias ? alias.mostrar(t) : t) + AVISO_IA); }
+  catch (e) { caja() && (caja().innerHTML = `<p class="error-ia">${esc(e.message)}</p>`); }
+  return fondo;
+}
+async function resumenIA(p) {
+  if (!(await hayClaveIA())) return;
+  const alias = ia.crearAlias([p]);
+  const h = await historiaTexto(p, alias);
+  mostrarIA('Resumen con IA', ia.preguntar([{ rol: 'user', texto: `Haz un resumen clínico breve para la especialista antes de atender a ${alias.de(p.id)}: antecedentes que importan, hallazgos principales, evolución, tratamientos en curso, pendientes y qué vigilar hoy. Usa viñetas cortas.\n\n${h}` }]), alias);
+}
+async function apoyoIA(p) {
+  if (!(await hayClaveIA())) return;
+  const alias = ia.crearAlias([p]);
+  const h = await historiaTexto(p, alias);
+  mostrarIA('Apoyo clínico con IA', ia.preguntar([{ rol: 'user', texto: `Con la última evaluación y los antecedentes de ${alias.de(p.id)}, como apoyo para la podóloga: 1) diagnósticos podológicos posibles, del más al menos probable, con lo que los apoya; 2) qué falta explorar o preguntar; 3) opciones de manejo podológico y de seguimiento, citando la guía o fuente (IWGDF 2023 si hay diabetes); 4) signos de alarma para derivar a medicina. Sin dosis de medicamentos.\n\n${h}` }]), alias);
+}
+async function ordenarNota(f, p) {
+  if (!(await hayClaveIA())) return;
+  const dictado = [f.elements._dictado.value, f.elements.motivo.value && 'Motivo: ' + f.elements.motivo.value, f.elements.procedimiento.value && 'Procedimiento: ' + f.elements.procedimiento.value, f.elements.indicaciones.value && 'Indicaciones: ' + f.elements.indicaciones.value].filter(Boolean).join('\n');
+  if (!dictado.trim()) return aviso('Primero escribe o dicta algo');
+  const alias = ia.crearAlias([p]);
+  const b = $('#ordenarIA', f); b.disabled = true; b.textContent = '✨ Ordenando…';
+  try {
+    const t = await ia.preguntar([{ rol: 'user', texto: `Ordena este dictado de una atención podológica en JSON con las claves "motivo", "procedimiento", "indicaciones" (texto para el paciente, claro y amable) y "controlEnDias" (número o null). Corrige la redacción y usa términos podológicos correctos, pero NO agregues nada que no se haya dicho: si algo no se menciona, deja "" o null. No incluyas dosis.\n\nDictado:\n${alias.ocultar(dictado)}` }], { json: true });
+    const r = ia.leerJSON(t);
+    if (!r) throw new Error('La IA respondió en un formato que no entendí. Intenta de nuevo.');
+    for (const k of ['motivo', 'procedimiento', 'indicaciones']) if (r[k]) f.elements[k].value = alias.mostrar(String(r[k]));
+    if (Number.isFinite(+r.controlEnDias) && +r.controlEnDias > 0 && +r.controlEnDias < 400) { f.elements.proximoControl.value = sumarDias(f.elements.fecha.value, +r.controlEnDias); f.elements.proximoControl.dataset.tocado = 1; }
+    aviso('Listo: revisa lo que escribió la IA');
+  } catch (e) { alert(e.message); }
+  b.disabled = false; b.textContent = 'Ordenar con IA';
+}
+
+// Asistente: preguntas sobre agenda, caja, pacientes; redacta mensajes
+async function contextoGeneral(alias, pacientes) {
+  const f = hoy();
+  const [citas, pagos, cargos, gastos, atenciones, paquetes] = await Promise.all(['citas', 'pagos', 'cargos', 'gastos', 'atenciones', 'paquetes'].map((t) => db.todos(t)));
+  const c = await centro();
+  const mes = f.slice(0, 7);
+  const sum = (l) => l.reduce((s, x) => s + x.monto, 0);
+  const l = [`Hoy es ${fechaLarga(f)} (${f}). Centro: ${c.nombre}, ${c.direccion}.`, '\nCITAS (desde hace 7 días hasta 30 días adelante):'];
+  for (const x of citas.filter((x) => x.fecha >= sumarDias(f, -7) && x.fecha <= sumarDias(f, 30)).sort((a, b) => (a.fecha + a.hora).localeCompare(b.fecha + b.hora))) l.push(`${x.fecha} ${DIAS[aFecha(x.fecha).getDay()]} ${x.hora} · ${alias.de(x.pacienteId)} · ${nombreServicio(x.servicioId) || x.motivo || 'consulta'} · ${ESTADOS[x.estado]}${x.avisado ? ' · recordatorio enviado' : ''}`);
+  l.push('\nCAJA:', `Cobrado hoy ${soles(sum(pagos.filter((x) => x.fecha === f)))}. Este mes: ingresos ${soles(sum(pagos.filter((x) => x.fecha.startsWith(mes))))} (${MEDIOS.map((m) => `${m} ${soles(sum(pagos.filter((x) => x.fecha.startsWith(mes) && x.medio === m)))}`).join(', ')}), gastos ${soles(sum(gastos.filter((x) => x.fecha.startsWith(mes))))}.`);
+  l.push('\nDEUDAS:');
+  for (const p of pacientes) { const s = saldo(cargos.filter((x) => x.pacienteId === p.id), pagos.filter((x) => x.pacienteId === p.id)); if (s > 0) l.push(`${alias.de(p.id)} debe ${soles(s)}`); }
+  l.push('\nPACIENTES (alertas, última atención, próximo control, paquetes):');
+  for (const p of pacientes) {
+    const ats = atenciones.filter((a) => a.pacienteId === p.id).sort((a, b) => b.fecha.localeCompare(a.fecha));
+    const u = ats[0];
+    const paq = paquetes.filter((q) => q.pacienteId === p.id && q.estado !== 'terminado').map((q) => { const e = estadoPaquete(q, atenciones.filter((a) => a.paqueteId === q.id)); return `${q.nombre} ${e.usadas}/${q.sesiones}${e.siguiente ? ' siguiente ' + e.siguiente : ''}`; });
+    const e = edad(p.nacimiento);
+    l.push(`${alias.de(p.id)}${e != null ? ` (${e} años)` : ''}${p.provisional ? ' [nuevo, por registrar]' : ''}: ${alertasTexto(p)}${u ? `; última atención ${u.fecha} ${nombreServicio(u.servicioId)}` : '; sin atenciones'}${u?.proximoControl ? `; próximo control ${u.proximoControl}` : ''}${paq.length ? '; paquetes: ' + paq.join(', ') : ''}`);
+  }
+  return l.join('\n');
+}
+let charla = [];
+async function abrirAsistente() {
+  if (!(await hayClaveIA())) return;
+  const pacientes = await pacientesOrdenados();
+  const alias = ia.crearAlias(pacientes);
+  const pintar = (f) => {
+    $('.chat', f).innerHTML = charla.map((m) => `<div class="msg ${m.rol}">${m.rol === 'user' ? esc(m.visto) : formatoIA(m.visto)}${m.rol === 'model' ? `<button type="button" class="copiar" data-t="${esc(m.visto)}">Copiar</button>` : ''}</div>`).join('') || `<p class="ayuda">Pregúntame por tu agenda, la caja o tus pacientes, o pídeme que redacte un mensaje.</p>
+      <div class="sugerencias">${['¿Quién viene mañana?', '¿Quién me debe?', '¿Cuánto cobré este mes?', '¿A quién le toca control esta semana?', 'Escribe un mensaje para recordar los controles pendientes'].map((t) => `<button type="button" class="chip-sug">${t}</button>`).join('')}</div>`;
+    $$('.chip-sug', f).forEach((b) => (b.onclick = () => { f.elements.q.value = b.textContent; enviar(f); }));
+    $$('.copiar', f).forEach((b) => (b.onclick = () => navigator.clipboard?.writeText(b.dataset.t).then(() => aviso('Copiado'))));
+    const c = $('.chat', f); c.scrollTop = c.scrollHeight;
+  };
+  const enviar = async (f) => {
+    const q = f.elements.q.value.trim();
+    if (!q) return;
+    f.elements.q.value = '';
+    charla.push({ rol: 'user', visto: q, texto: alias.ocultar(q) });
+    charla.push({ rol: 'model', visto: '✨ Pensando…', pendiente: true });
+    pintar(f);
+    try {
+      const ctx = await contextoGeneral(alias, pacientes);
+      const hist = charla.filter((m) => !m.pendiente).slice(-10).map((m) => ({ rol: m.rol, texto: m.texto }));
+      const t = await ia.preguntar(hist, { sistema: `${ia.REGLAS}\nSi te piden un mensaje para WhatsApp, escríbelo listo para copiar, cordial y corto, firmado por ${(await centro()).nombre}.\n\nDATOS ACTUALES DEL CENTRO:\n${ctx}` });
+      charla[charla.length - 1] = { rol: 'model', visto: alias.mostrar(t), texto: t };
+    } catch (e) { charla[charla.length - 1] = { rol: 'model', visto: '⚠ ' + e.message, texto: '', pendiente: true }; }
+    if ($('.chat', f)) pintar(f);
+  };
+  hoja('✨ Asistente PodoVital', `<div class="chat"></div>
+    <div class="escribir"><textarea name="q" rows="2" placeholder="Escribe o dicta tu pregunta"></textarea><button type="button" class="btn primario" id="enviarIA">Enviar</button></div>
+    ${charla.length ? '<button type="button" class="enlace" id="nuevaCharla">Empezar otra conversación</button>' : ''}
+    <p class="fuente">Los nombres, DNI, celulares y direcciones no se envían: la IA ve «Paciente 1, 2…».</p>`, {
+    boton: null,
+    alAbrir: (f) => {
+      pintar(f);
+      $('#enviarIA', f).onclick = () => enviar(f);
+      f.elements.q.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); enviar(f); } });
+      $('#nuevaCharla', f)?.addEventListener('click', () => { charla = []; pintar(f); });
+    },
+  });
+}
+$('#botonIA').onclick = abrirAsistente;
+
+vistas.ia = async () => {
+  const k = await ia.clave();
+  const [usos, modelo] = await Promise.all([db.ajuste('iaUsos'), db.ajuste('iaModelo')]);
+  return `<a href="#/mas" class="volver">‹ Más</a><h1>Inteligencia artificial</h1>
+    <section class="bloque"><p>La IA (Gemini de Google) responde preguntas de tu agenda y caja, ordena lo que dictas en la nota de atención, resume la historia del paciente y da apoyo clínico. Toca <b>✨</b> arriba para abrir el asistente.</p>
+    <p><b>Estado:</b> ${k ? `conectada${modelo ? ' (' + esc(modelo) + ')' : ''} · ${usos || 0} consultas` : 'sin configurar'}</p></section>
+    <section class="bloque"><h2>${k ? 'Cambiar la clave' : 'Conectar tu cuenta de Google'}</h2>
+    <ol><li>En Chrome, entra a <b>aistudio.google.com</b> con tu cuenta de Google (la misma de Gemini).</li><li>Toca <b>Get API key</b> → <b>Create API key</b> y cópiala.</li><li>Pégala aquí y toca <b>Guardar y probar</b>.</li></ol>
+    <form id="formIA">${campo('Clave de Gemini', `<input name="k" type="password" autocomplete="off" placeholder="${k ? 'Guardada (escribe otra para cambiarla)' : 'Pega aquí tu clave'}">`)}
+    <button class="btn primario ancho">Guardar y probar</button></form>
+    ${k ? '<button class="btn ancho" id="probarIA">Probar la conexión</button><button class="enlace peligro-texto" id="quitarIA">Quitar la clave de este celular</button>' : ''}
+    <p class="ayuda">La clave se guarda solo en este celular y no entra en las copias ni en el Excel. No la compartas.</p></section>
+    <section class="bloque"><h2>Privacidad</h2><p class="ayuda">Antes de enviar, la app cambia los nombres por «Paciente 1, 2…» y no envía DNI, celular, dirección ni fecha de nacimiento; sí envía edad, antecedentes y datos clínicos para poder ayudarte. Con la clave <b>gratis</b>, Google puede usar lo enviado para mejorar sus productos y personas de Google pueden revisarlo. Si activas la facturación en tu proyecto de Google, Google deja de usarlo para eso (y cobra por uso). Son datos de salud (Ley 29733): decide con cuidado y no escribas datos personales en las preguntas.</p>
+    <p class="ayuda">La IA puede equivocarse. No da dosis ni decide por ti.</p></section>`;
+};
+vistas.ia.despues = () => {
+  const probar = async () => {
+    try { const t = await ia.preguntar([{ rol: 'user', texto: 'Responde solo: «Conexión correcta».' }]); aviso(t.slice(0, 60)); } catch (e) { alert(e.message); }
+    irA();
+  };
+  $('#formIA').onsubmit = async (e) => {
+    e.preventDefault();
+    const k = e.target.elements.k.value.trim();
+    if (!k) return aviso('Pega la clave primero');
+    await db.ajuste('iaClave', k); await db.ajuste('iaModelo', null);
+    aviso('Clave guardada. Probando…');
+    probar();
+  };
+  $('#probarIA')?.addEventListener('click', probar);
+  $('#quitarIA')?.addEventListener('click', async () => { if (confirm('¿Quitar la clave de Gemini de este celular?')) { await db.ajuste('iaClave', null); irA(); } });
+};
+
 // ---------- navegación ----------
 async function irA() {
   const [ruta, q] = (location.hash.slice(2) || 'inicio').split('?');
@@ -1007,7 +1174,7 @@ async function irA() {
   await vista.despues?.(arg);
   irA.ultima = location.hash;
   scrollTo(0, y);
-  const seccion = { paciente: 'pacientes', servicios: 'mas', centro: 'mas', copia: 'mas', seguridad: 'mas', instalar: 'mas' }[nombre] || nombre;
+  const seccion = { paciente: 'pacientes', servicios: 'mas', centro: 'mas', copia: 'mas', seguridad: 'mas', instalar: 'mas', ia: 'mas' }[nombre] || nombre;
   $$('.barra-inferior a').forEach((a) => a.classList.toggle('activo', a.dataset.sec === seccion));
 }
 window.addEventListener('hashchange', irA);

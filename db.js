@@ -56,7 +56,7 @@ export async function exportar() {
   for (const t of TABLAS) {
     const filas = await todos(t);
     if (t === 'fotos') for (const f of filas) f.blob = await aTexto(f.blob);
-    datos.tablas[t] = filas;
+    datos.tablas[t] = t === 'ajustes' ? filas.filter((a) => !a.id.startsWith('ia')) : filas; // la clave de IA no sale del celular
   }
   const json = new Blob([JSON.stringify(datos)], { type: 'application/json' });
   if (typeof CompressionStream === 'undefined') return json;
@@ -83,6 +83,8 @@ export async function importar(texto, { reemplazar = false } = {}) {
   if (datos?.app !== 'PodoVital' || !datos.tablas?.pacientes) throw new Error('El archivo no es una copia de PodoVital.');
   if (!reemplazar && await hayPacientes()) throw new Error('El celular ya tiene pacientes. Confirma que quieres reemplazarlos.');
   for (const f of datos.tablas.fotos || []) f.blob = await aBlob(f.blob);
+  const conservar = (await todos('ajustes')).filter((a) => a.id.startsWith('ia'));
+  datos.tablas.ajustes = [...(datos.tablas.ajustes || []).filter((a) => !a.id.startsWith('ia')), ...conservar];
   const db = await abrir();
   const tx = db.transaction(TABLAS, 'readwrite');
   for (const t of TABLAS) {
