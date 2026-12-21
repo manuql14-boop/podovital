@@ -1013,7 +1013,7 @@ async function formGasto(g = {}) {
 }
 
 // ---------- más ----------
-const VERSION_APP = '6'; // igual que el número de VERSION en sw.js
+const VERSION_APP = '7'; // igual que el número de VERSION en sw.js
 let eventoInstalar = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); eventoInstalar = e; });
 vistas.mas = async () => {
@@ -1037,9 +1037,14 @@ vistas.mas.despues = () => {
     if (!navigator.onLine) return aviso('Conéctate a internet para actualizar');
     aviso('Buscando la última versión…');
     // trae los archivos nuevos sin tocar los datos de los pacientes
-    await (await navigator.serviceWorker?.getRegistration())?.update().catch(() => {});
-    await Promise.all(['index.html', 'app.js', 'estilos.css'].map((a) => fetch(a, { cache: 'reload' }).catch(() => {})));
-    setTimeout(() => location.reload(), 1500);
+    try {
+      const r = await navigator.serviceWorker?.getRegistration();
+      await r?.update();
+      const nuevo = r?.installing || r?.waiting;
+      if (!nuevo) return aviso('Ya tienes la última versión');
+      await Promise.race([new Promise((ok) => nuevo.addEventListener('statechange', () => nuevo.state === 'activated' && ok())), new Promise((ok) => setTimeout(ok, 20000))]);
+      location.reload();
+    } catch { aviso('No se pudo actualizar. Revisa tu internet e inténtalo de nuevo'); }
   };
 };
 
