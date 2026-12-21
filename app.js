@@ -121,12 +121,38 @@ async function limpiarFirma(archivo) {
 }
 const centro = async () => ({ nombre: 'PodoVital', especialista: '', colegiatura: '', direccion: 'Av. Luzuriaga 571, 2do Piso', telefono: '963 081 988', ...(await db.ajuste('centro')) });
 
+// Cada centro usa su logotipo y su color. [vivo, arco, oscuro para texto, claro de fondo]
+const COLORES = {
+  naranja: ['#FF6A2B', '#FF8248', '#B23907', '#FFE6DA', 'Naranja'], amarillo: ['#FFC531', '#FFD25C', '#7A4F00', '#FFF1CC', 'Amarillo'], verde: ['#62CC7E', '#7FD897', '#14632D', '#DDF4E3', 'Verde'],
+  turquesa: ['#2FC6B6', '#55D3C6', '#0A6660', '#D6F3F0', 'Turquesa'], azul: ['#74A9FF', '#8FBBFF', '#1F4FA8', '#E0EBFF', 'Azul'], rosa: ['#FF8DB0', '#FFA5C0', '#A3194F', '#FFE3EC', 'Rosa'],
+};
+const marcaCentro = async () => { const m = (await db.ajuste('marca')) || {}; return { color: COLORES[m.color] ? m.color : 'naranja', logo: m.logo || '' }; };
+const logoCentro = async () => (await marcaCentro()).logo || 'logo.png';
+async function aplicarMarca() {
+  const [m, c] = await Promise.all([marcaCentro(), centro()]);
+  ['--marca', '--marca-arco', '--marca-osc', '--marca-claro'].forEach((v, i) => document.documentElement.style.setProperty(v, COLORES[m.color][i]));
+  $('.marca img').src = m.logo || 'cabecera.png'; $('#bloqueo img').src = m.logo || 'logo.png';
+  $$('.marca img, #bloqueo img').forEach((i) => (i.alt = c.nombre)); document.title = c.nombre;
+}
+// Reduce el logotipo subido y recorta los bordes vacíos (transparentes o blancos)
+async function prepararLogo(archivo) {
+  const bmp = await createImageBitmap(archivo), k = Math.min(1, 900 / Math.max(bmp.width, bmp.height));
+  const w = Math.round(bmp.width * k), h = Math.round(bmp.height * k), cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+  const x = cv.getContext('2d', { willReadFrequently: true }); x.drawImage(bmp, 0, 0, w, h);
+  const px = x.getImageData(0, 0, w, h).data; let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let i = 0; i < w * h; i++) if (px[i * 4 + 3] > 20 && Math.min(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]) < 244) { const a = i % w, b = (i / w) | 0; if (a < x0) x0 = a; if (a > x1) x1 = a; if (b < y0) y0 = b; if (b > y1) y1 = b; }
+  if (x1 - x0 < 10 || y1 - y0 < 10) throw new Error('La imagen parece vacía. Usa el logotipo sobre fondo blanco o transparente.');
+  const r = document.createElement('canvas'); r.width = x1 - x0 + 1; r.height = y1 - y0 + 1; r.getContext('2d').drawImage(cv, -x0, -y0);
+  return r.toDataURL('image/png');
+}
+
 async function pedirPersistencia() {
   if (navigator.storage?.persist && !(await navigator.storage.persisted())) await navigator.storage.persist();
 }
 
 // ---------- pacientes ----------
 async function pacientesOrdenados() { return (await db.todos('pacientes')).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')); }
+const avatar = (n, mas = '') => `<span class="avatar t${[...n].reduce((s, c) => s + c.charCodeAt(0), 0) % 6}${mas}" aria-hidden="true">${esc(iniciales(n))}</span>`;
 const iniciales = (n) => n.split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]).join('').toUpperCase();
 function alertas(p) {
   const a = p.antecedentes || {};
@@ -177,6 +203,8 @@ async function formPaciente(p = {}) {
 
 // ---------- vistas ----------
 const vistas = {};
+// Cabecera de cada pantalla: la franja con el color del centro
+const portada = (href, volver, titulo, clase = '', extra = '') => `<section class="portada corta ${clase}">${href ? `<a href="${href}" class="volver">${ic('atras')}${volver}</a>` : ''}<h1>${titulo}</h1>${extra}</section>`;
 
 vistas.inicio = async () => {
   const f = hoy();
@@ -201,24 +229,27 @@ vistas.inicio = async () => {
   const diasCopia = ultimaCopia ? Math.floor((Date.now() - new Date(ultimaCopia)) / 864e5) : null;
   const sinPrecio = servicios.filter((s) => !s.precio).length;
   const reponer = (await inventario()).filter((x) => x.nivel !== 'bien');
-  const h = new Date().getHours();
+  const quedan = deHoy.filter((x) => ['pendiente', 'confirmada'].includes(x.estado)).length;
   const hechas = deHoy.filter((x) => x.estado === 'atendida').length;
   const sigue = deHoy.find((x) => ['pendiente', 'confirmada'].includes(x.estado));
+  const titular = quedan ? `${quedan} cita${quedan === 1 ? '' : 's'}<br>${hechas ? 'más hoy' : 'hoy'}` : deHoy.length ? 'Día<br>completo' : 'Día<br>libre';
   return `
-    <section class="portada">
-      ${huella()}
-      <p>${h < 12 ? 'Buenos días' : h < 19 ? 'Buenas tardes' : 'Buenas noches'}${c.especialista ? ', ' + esc(c.especialista.split(' ')[0]) : ''}</p>
-      <h1>${fechaLarga(f)}</h1>
-      ${sigue ? `<div class="sigue"><b>${sigue.hora}</b><div><span>${esc(porId[sigue.pacienteId]?.nombre || '')}</span><small>${esc(nombreServicio(sigue.servicioId) || sigue.motivo || 'Consulta')}</small></div><button class="btn primario" data-atender="${sigue.id}">Atender</button></div>` : `<p class="libre">${deHoy.length ? 'Terminaste las citas de hoy.' : 'Hoy no tienes citas.'}</p>`}
-      ${deHoy.length ? `<div class="avance" role="img" aria-label="${hechas} de ${deHoy.length} citas atendidas">${[18, 14, 12, 10, 8].map((t, i) => `<i style="width:${t}px;height:${t}px" class="${hechas / deHoy.length > i / 5 ? 'lleno' : ''}"></i>`).join('')}<span>${hechas} de ${deHoy.length} atendidas</span></div>` : ''}
+    <section class="portada inicio">
+      <a class="pie" href="#/modelo" aria-label="Abrir el pie en 3D"><img src="pie.webp" alt="" width="678" height="818"></a>
+      <p>${fechaLarga(f).replace(/^./, (l) => l.toUpperCase())}</p>
+      <h1>${titular}</h1>
+      <p class="sub">${sigue ? `La próxima es a las ${sigue.hora}` : deHoy.length ? 'Ya no quedan citas por atender' : 'No hay citas en la agenda'}</p>
+      ${hechas ? `<div class="avance" role="img" aria-label="${hechas} de ${deHoy.length} citas atendidas">${[18, 14, 12, 10, 8].map((t, i) => `<i style="width:${t}px;height:${t}px" class="${hechas / deHoy.length > i / 5 ? 'lleno' : ''}"></i>`).join('')}</div><p aria-hidden="true">${hechas} de ${deHoy.length} atendidas</p>` : ''}
     </section>
-    <nav class="accesos">
-      <button id="irCita">${ic('cita')}Nueva cita</button><a href="#/pacientes?nuevo">${ic('persona')}Paciente</a><button id="irCobro">${ic('cobro')}Cobrar</button><a href="#/modelo">${ic('cubo')}Pie en 3D</a>
+    ${sigue ? `<div class="sigue"><b>${sigue.hora}</b><div><span>${esc(porId[sigue.pacienteId]?.nombre || '')}</span><small>${esc(nombreServicio(sigue.servicioId) || sigue.motivo || 'Consulta')}</small></div><button class="btn primario chico" data-atender="${sigue.id}">Atender</button></div>`
+      : `<div class="sigue"><div><span>${pacientes.length ? '¿Agendamos a alguien?' : 'Agenda tu primera cita'}</span><small>También puede ser un paciente nuevo</small></div><button class="btn primario chico" id="agendarHoy">Agendar</button></div>`}
+    <nav class="accesos" aria-label="Accesos rápidos">
+      ${[['cita', 'cita', 'Cita'], ['paciente', 'persona', 'Paciente'], ['cobrar', 'cobro', 'Cobrar'], ['vender', 'caja', 'Vender']].map(([k, i, n]) => `<button data-crear="${k}"><span class="tapa">${ic(i)}</span>${n}</button>`).join('')}
     </nav>
+    <div class="cifras"><a href="#/caja"><small>Cobrado hoy</small><b>${soles(cobrado)}</b></a><a href="#/caja?deudas" class="${porCobrar > 0 ? 'debe' : ''}"><small>Por cobrar</small><b>${soles(Math.max(0, porCobrar))}</b></a></div>
     ${pacientes.length && (diasCopia === null || diasCopia >= 7) ? `<a class="banda alerta-banda" href="#/copia">${diasCopia === null ? 'Aún no has guardado una copia de seguridad' : `Tu última copia es de hace ${diasCopia} días`}. Guárdala ahora: si pierdes el celular, se pierden los datos.</a>` : ''}
     ${sinPrecio ? `<a class="banda" href="#/servicios">Pon el precio de tus ${sinPrecio} servicios para que la caja calcule solo.</a>` : ''}
     ${reponer.length ? `<section class="bloque"><header><h2>Productos por reponer</h2><a href="#/productos">Ver todos</a></header>${reponer.slice(0, 4).map(lineaProducto).join('')}${reponer.length > 4 ? `<p class="ayuda">Y ${reponer.length - 4} más.</p>` : ''}</section>` : ''}
-    <div class="cifras"><a href="#/caja"><small>Cobrado hoy</small><b>${soles(cobrado)}</b></a><a href="#/caja?deudas" class="${porCobrar > 0 ? 'debe' : ''}"><small>Por cobrar</small><b>${soles(Math.max(0, porCobrar))}</b></a></div>
     <section class="bloque"><header><h2>Agenda de hoy</h2><a href="#/agenda">Ver agenda</a></header>
       ${deHoy.length ? deHoy.map((x) => tarjetaCita(x, porId[x.pacienteId])).join('') : '<p class="vacio">No hay citas para hoy.</p>'}
     </section>
@@ -226,14 +257,12 @@ vistas.inicio = async () => {
       ${porAvisar.map((x) => `<div class="linea"><div><b>${esc(porId[x.pacienteId]?.nombre)}</b><small>${x.hora} · ${esc(nombreServicio(x.servicioId) || x.motivo)}</small></div><button class="btn wa" data-avisar="${x.id}">WhatsApp</button></div>`).join('')}</section>` : ''}
     ${controles.length ? `<section class="bloque"><header><h2>Controles por agendar</h2></header>
       ${controles.filter((x) => x.p).sort((a, b) => a.fecha.localeCompare(b.fecha)).map((x) => `<a class="linea" href="#/paciente/${x.p.id}"><div><b>${esc(x.p.nombre)}</b><small>${esc(x.que)} · ${x.fecha < f ? 'vencido el ' : ''}${fechaCorta(x.fecha)}</small></div><span class="flecha">${ic('sig')}</span></a>`).join('')}</section>` : ''}
-    ${!pacientes.length ? `<section class="bloque bienvenida"><h2>Bienvenida a PodoVital</h2><p>Empieza registrando a tu primer paciente o agendando una cita. Todo se guarda en este celular.</p><a class="btn primario" href="#/pacientes?nuevo">Registrar paciente</a></section>` : ''}
+    ${!pacientes.length ? `<section class="bloque bienvenida"><h2>Empieza aquí</h2><p>Registra a tu primer paciente o agenda una cita. Todo se guarda en este celular.</p><a class="btn primario" href="#/pacientes?nuevo">Registrar paciente</a></section>` : ''}
   `;
 };
-// La huella del logotipo: arco y cinco dedos
-const huella = () => '<svg class="huella" viewBox="0 0 200 220" aria-hidden="true"><circle cx="38" cy="42" r="25"/><circle cx="88" cy="24" r="17"/><circle cx="126" cy="30" r="13"/><circle cx="154" cy="46" r="10"/><circle cx="175" cy="66" r="7.500"/><path d="M28 118C40 78 84 62 124 74c44 14 62 60 44 98-12 26-40 42-70 40"/></svg>';
 vistas.inicio.despues = () => {
-  $('#irCita').onclick = () => formCita({ fecha: hoy() });
-  $('#irCobro').onclick = () => cobrar();
+  $$('.accesos [data-crear]').forEach((b) => (b.onclick = () => CREAR[b.dataset.crear]()));
+  $('#agendarHoy')?.addEventListener('click', () => formCita({ fecha: hoy() }));
   $('[data-atender]')?.addEventListener('click', async (e) => { const x = await db.uno('citas', e.currentTarget.dataset.atender); formAtencion(await db.uno('pacientes', x.pacienteId), { cita: x }); });
   $$('[data-avisar]').forEach((b) => (b.onclick = () => recordar(b.dataset.avisar)));
   enlazarCitas();
@@ -269,18 +298,17 @@ vistas.agenda = async () => {
   const semana = Array.from({ length: 7 }, (_, i) => sumarDias(lunes, i));
   const delDia = citas.filter((x) => x.fecha === diaAgenda).sort((a, b) => a.hora.localeCompare(b.hora));
   return `
-    <header class="cabeza-agenda">
+    <section class="portada corta"><header class="cabeza-agenda">
       <button class="icono" data-mover="-7" aria-label="Semana anterior">${ic('atras')}</button>
       <label class="mes">${MESES[d.getMonth()]} ${d.getFullYear()}<input type="date" id="elegirDia" value="${diaAgenda}"></label>
       <button class="icono" data-mover="7" aria-label="Semana siguiente">${ic('sig')}</button>
     </header>
     <div class="semana">${semana.map((f) => {
       const n = citas.filter((x) => x.fecha === f && x.estado !== 'cancelada').length;
-      return `<button class="dia ${f === diaAgenda ? 'activo' : ''} ${f === hoy() ? 'hoy' : ''}" data-dia="${f}"><small>${DIAS[aFecha(f).getDay()].slice(0, 3)}</small><b>${aFecha(f).getDate()}</b><i>${n ? '•'.repeat(Math.min(n, 4)) : ''}</i></button>`;
-    }).join('')}</div>
-    <h2 class="titulo-dia">${fechaLarga(diaAgenda)}${diaAgenda === hoy() ? ' · hoy' : ''}</h2>
-    ${delDia.length ? delDia.map((x) => tarjetaCita(x, porId[x.pacienteId])).join('') : '<p class="vacio">Sin citas este día.</p>'}
-    <button class="fab" id="nuevaCita" aria-label="Nueva cita">${ic('mas')}</button>`;
+      return `<button class="dia ${f === diaAgenda ? 'activo' : ''} ${f === hoy() ? 'hoy' : ''}" data-dia="${f}" aria-label="${fechaLarga(f)}, ${n} cita${n === 1 ? '' : 's'}"><small>${DIAS[aFecha(f).getDay()].slice(0, 3)}</small><b>${aFecha(f).getDate()}</b><i>${'<u></u>'.repeat(Math.min(n, 4))}</i></button>`;
+    }).join('')}</div></section>
+    <div class="fila-dia"><h2 class="titulo-dia">${diaAgenda === hoy() ? 'Hoy, ' : ''}${fechaLarga(diaAgenda)}</h2>${delDia.length ? `<button class="btn oscuro chico" id="nuevaCita">${ic('mas')}Cita</button>` : ''}</div>
+    ${delDia.length ? delDia.map((x) => tarjetaCita(x, porId[x.pacienteId])).join('') : `<div class="vacio-guia">${ic('cita')}<p>Este día está libre.</p><button class="btn primario" id="nuevaCita">Agendar una cita</button></div>`}`;
 };
 vistas.agenda.despues = () => {
   $$('[data-mover]').forEach((b) => (b.onclick = () => { diaAgenda = sumarDias(diaAgenda, +b.dataset.mover); irA(); }));
@@ -384,20 +412,22 @@ vistas.pacientes = async (q) => {
   for (const c of citas) if (c.fecha >= f && ['pendiente', 'confirmada'].includes(c.estado) && (!proxima[c.pacienteId] || c.fecha < proxima[c.pacienteId])) proxima[c.pacienteId] = c.fecha;
   setTimeout(() => q === 'nuevo' && nuevoPaciente(), 50);
   return `
-    <div class="buscador"><input id="buscar" type="search" placeholder="Buscar por nombre, DNI o celular" autocomplete="off"></div>
-    <p class="cuenta">${pacientes.length} paciente${pacientes.length === 1 ? '' : 's'}</p>
-    <div id="listaPacientes">${pacientes.map((p) => `
+    <section class="portada corta"><div class="titular"><div><h1>Pacientes</h1><p>${pacientes.length ? `${pacientes.length} registrado${pacientes.length === 1 ? '' : 's'}` : 'Aún no hay ninguno'}</p></div><button class="btn oscuro chico" id="nuevoPac">${ic('mas')}Nuevo</button></div>
+      ${pacientes.length ? `<label class="buscador">${ic('lupa')}<input id="buscar" type="search" aria-label="Buscar paciente" placeholder="Nombre, DNI o celular" autocomplete="off"></label>` : ''}</section>
+    ${pacientes.length ? '' : `<div class="vacio-guia">${ic('persona')}<p>Aquí estará la ficha de cada paciente: historia, fotos, recetas y pagos.</p><button class="btn primario" id="primerPac">Registrar al primero</button></div>`}
+    <div id="listaPacientes" ${pacientes.length ? '' : 'hidden'}>${pacientes.map((p) => `
       <a class="linea paciente" href="#/paciente/${p.id}" data-buscar="${esc((p.nombre + ' ' + (p.dni || '') + ' ' + (p.celular || '')).toLowerCase())}">
-        <span class="avatar">${esc(iniciales(p.nombre))}</span>
+        ${avatar(p.nombre)}
         <div><b>${esc(p.nombre)}${p.provisional ? ' <em class="nuevo">Por registrar</em>' : ''}</b>
         <small>${p.celular ? esc(p.celular) : 'Sin celular'}${proxima[p.id] ? ' · cita ' + fechaCorta(proxima[p.id]) : ''}</small>
-        <span class="mini-alertas">${alertas(p)}</span></div><span class="flecha">${ic('sig')}</span></a>`).join('') || '<p class="vacio">Aún no hay pacientes.</p>'}</div>
-    <button class="fab" id="nuevoPac" aria-label="Nuevo paciente">${ic('mas')}</button>`;
+        <span class="mini-alertas">${alertas(p)}</span></div><span class="flecha">${ic('sig')}</span></a>`).join('')}</div><p class="vacio" id="sinPac" hidden>Ningún paciente coincide.</p>`;
 };
 vistas.pacientes.despues = () => {
-  $('#buscar').oninput = (e) => {
+  $('#primerPac')?.addEventListener('click', nuevoPaciente);
+  if ($('#buscar')) $('#buscar').oninput = (e) => {
     const t = e.target.value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
     $$('#listaPacientes .paciente').forEach((a) => (a.hidden = !a.dataset.buscar.normalize('NFD').replace(/[\u0300-\u036f]/g, '').includes(t)));
+    const hay = $$('#listaPacientes .paciente:not([hidden])').length; $('#listaPacientes').hidden = !hay; $('#sinPac').hidden = !!hay;
   };
   $('#nuevoPac').onclick = nuevoPaciente;
 };
@@ -412,9 +442,9 @@ vistas.paciente = async (arg) => {
   const e = edad(p.nacimiento);
   const contenido = await PEST[pest](p);
   return `
-    <section class="cabeza-paciente">
+    <section class="portada corta oscura cabeza-paciente">
       <a href="#/pacientes" class="volver">${ic('atras')}Pacientes</a>
-      <div class="ident"><span class="avatar grande">${esc(iniciales(p.nombre))}</span>
+      <div class="ident">${avatar(p.nombre, ' grande')}
         <div><h1>${esc(p.nombre)}</h1><small>${[e != null ? e + ' años' : '', p.dni ? 'DNI ' + esc(p.dni) : '', p.celular ? esc(p.celular) : ''].filter(Boolean).join(' · ')}</small></div></div>
       <div class="mini-alertas">${alertas(p)}</div>
       ${p.provisional ? `<button class="btn primario ancho" id="completar">Completar registro</button>` : ''}
@@ -444,7 +474,7 @@ PEST.resumen = async (p) => {
     <div class="acciones-rapidas">
       <button class="btn primario" id="atender">Nueva atención</button>
       <button class="btn" id="agendar">Agendar cita</button>
-      ${p.celular ? `<a class="btn wa" href="${enlaceWhatsApp(p.celular, 'Hola ' + p.nombre.split(' ')[0] + ', le escribimos de PodoVital.') || '#'}" target="_blank" rel="noopener">WhatsApp</a>` : ''}
+      ${p.celular ? `<a class="btn wa" href="${enlaceWhatsApp(p.celular, 'Hola ' + p.nombre.split(' ')[0] + ', le escribimos de ' + (await centro()).nombre + '.') || '#'}" target="_blank" rel="noopener">WhatsApp</a>` : ''}
     </div>
     <div class="tarjetas">
       <div class="tarjeta"><small>Próxima cita</small><b class="peq">${prox ? fechaCorta(prox.fecha) + ' ' + prox.hora : '—'}</b></div>
@@ -556,7 +586,7 @@ function ver3D(e) {
   const m = e.marcas.find((x) => x.p);
   hoja('Hallazgos en 3D', `${panel3D()}${leyendaMarcas(e.marcas)}`, { boton: null, alAbrir: async (f) => { const v = await montar3D(f, { pie: m.pie, marcas: e.marcas }); v?.ir((await modelo3d()).mejorVista(m)); } });
 }
-vistas.modelo = async () => `<a href="#/inicio" class="volver">${ic('atras')}Inicio</a><h1>Explícalo en 3D</h1>
+vistas.modelo = async () => `${portada('#/inicio', 'Inicio', `Explícalo en 3D`, 'oscura')}
   <p class="ayuda">Arrastra para girar, separa dos dedos para acercar y toca el pie para señalar una zona. Lo que marques aquí no se guarda; para guardarlo, usa la evaluación del paciente.</p>
   ${panel3D()}<p class="zona-tocada" id="zonaTocada">Toca una zona del pie</p><button class="btn ancho" id="limpiar3d">Quitar señales</button>`;
 vistas.modelo.despues = async () => {
@@ -780,7 +810,7 @@ PEST.fotos = async (p) => {
   const u = (f) => { const x = URL.createObjectURL(f.blob); urls.push(x); return x; };
   return `<label class="btn primario ancho">Tomar o subir foto<input type="file" accept="image/*" capture="environment" id="subirFoto" hidden></label>
     <div class="galeria">${fotos.map((f) => `<figure data-foto="${f.id}"><img src="${u(f)}" alt="" loading="lazy"><figcaption><b>${esc(f.etiqueta)}</b> ${fechaCorta(f.fecha)}${f.nota ? '<br>' + esc(f.nota) : ''}</figcaption></figure>`).join('')}</div>
-    ${fotos.length ? '' : '<p class="vacio">Guarda fotos de antes, durante y después del tratamiento para ver la evolución.</p>'}`;
+    ${fotos.length ? '' : `<div class="vacio-guia">${ic('pie')}<p>Guarda fotos de antes, durante y después del tratamiento para ver la evolución.</p></div>`}`;
 };
 PEST.fotos.despues = (p) => {
   $('#subirFoto').onchange = async (e) => {
@@ -987,7 +1017,7 @@ async function pdfReceta(r, conFirma) {
   const p = r.paciente, titulo = TIPO_RECETA[r.tipo];
   const limpio = (t) => { const x = String(t || ''); return noImprimibles(x).reduce((s, ch) => s.replaceAll(ch, ' '), x); }; // solo para datos del membrete y nombre
   const datos = hojaMembretada({
-    centro: Object.fromEntries(Object.entries(r.emisor).map(([k, v]) => [k, limpio(v)])), logo: await cargarLogo('logo.png'), sello: firma ? await cargarLogo(firma) : null, titulo, anulada: !!r.anulada,
+    centro: Object.fromEntries(Object.entries(r.emisor).map(([k, v]) => [k, limpio(v)])), logo: await cargarLogo(await logoCentro()), color: COLORES[(await marcaCentro()).color][2], sello: firma ? await cargarLogo(firma) : null, titulo, anulada: !!r.anulada,
     continuacion: `${limpio(p.nombre)}, ${fechaCorta(r.fecha)}`,
     datos: [[['Paciente', limpio(p.nombre)]], [['DNI', limpio(p.dni)], ['Edad', p.edad != null ? `${p.edad} años` : '']], [['Fecha', fechaCorta(r.fecha)], ['Válida hasta', r.vence && fechaCorta(r.vence)]], [['Alergias', limpio(p.alergias)]], [['Próximo control', r.control && fechaCorta(r.control)]]],
     bloques: [
@@ -1099,7 +1129,7 @@ async function formProcedimiento(x = {}) {
 }
 vistas.consentimientos = async () => {
   const lista = await procedimientos();
-  return `<a href="#/mas" class="volver">${ic('atras')}Más</a><h1>Consentimientos</h1>
+  return `${portada('#/mas', 'Más', `Consentimientos`)}
     <p class="ayuda">Los procedimientos que puedes elegir al hacer firmar un consentimiento. Toca uno para completarlo o redactarlo con la IA. Son borradores: ajústalos a tu técnica y, si puedes, hazlos revisar por un asesor legal.</p>
     <button class="btn primario ancho" id="nuevoProc">${ic('mas')}Añadir procedimiento</button>
     <div class="lista">${lista.map((x) => `<button class="linea" data-proc="${x.id}"><div><b>${esc(x.nombre)}</b><small>${esc(x.que || 'Falta explicar en qué consiste')}</small>${faltantes(x).length ? `<small class="falta">Falta: ${faltantes(x).join(', ')}</small>` : ''}</div>${x.cirugia ? '<span class="alerta agua">Quirúrgico</span>' : ''}</button>`).join('')}</div>`;
@@ -1242,7 +1272,7 @@ async function formConsentimiento(p) {
 // ----- impresión -----
 async function cabeceraImpresion() {
   const c = await centro();
-  return `<header class="imp-cab"><img src="logo.png" alt="PodoVital"><div><b>${esc(c.nombre)}</b><br>${esc(c.especialista)}${c.colegiatura ? ' · ' + esc(c.colegiatura) : ''}<br>${esc(c.direccion)} · ${esc(c.telefono)}</div></header>`;
+  return `<header class="imp-cab"><img src="${await logoCentro()}" alt=""><div><b>${esc(c.nombre)}</b><br>${esc(c.especialista)}${c.colegiatura ? ' · ' + esc(c.colegiatura) : ''}<br>${esc(c.direccion)} · ${esc(c.telefono)}</div></header>`;
 }
 function imprimirHTML(html) {
   const zona = $('#impresion');
@@ -1292,17 +1322,19 @@ vistas.caja = async (q) => {
   const deudas = pacientes.map((p) => ({ p, s: saldo(cargos.filter((c) => c.pacienteId === p.id), pagos.filter((x) => x.pacienteId === p.id)) })).filter((x) => x.s > 0).sort((a, b) => b.s - a.s);
   const movs = [...ing.map((x) => ({ ...x, tipo: 'ing', nombre: x.pacienteId ? porId[x.pacienteId]?.nombre : 'Cliente sin registrar' })), ...gas.map((x) => ({ ...x, tipo: 'gas' }))].sort((a, b) => b.fecha.localeCompare(a.fecha) || b.creado.localeCompare(a.creado));
   const verDeudas = q === 'deudas';
+  const totalDeuda = deudas.reduce((s, x) => s + x.s, 0), neto = tIng - tGas;
+  const dias = Array.from({ length: 7 }, (_, i) => { const d = sumarDias(f, i - 6); return [d, pagos.filter((x) => x.fecha === d).reduce((s, x) => s + x.monto, 0)]; });
+  const tope = Math.max(...dias.map(([, v]) => v), 1), grande = verDeudas ? soles(totalDeuda) : (neto < 0 ? '−' : '') + soles(Math.abs(neto));
   return `
+    <section class="portada corta">
     <div class="segmento"><button data-per="hoy" class="${periodoCaja === 'hoy' && !verDeudas ? 'activo' : ''}">Hoy</button><button data-per="mes" class="${periodoCaja === 'mes' && !verDeudas ? 'activo' : ''}">Este mes</button><a href="#/caja?deudas" class="${verDeudas ? 'activo' : ''}">Deudas</a></div>
-    ${verDeudas ? `<section class="bloque"><header><h2>Pacientes que deben</h2><b>${soles(deudas.reduce((s, x) => s + x.s, 0))}</b></header>
+    <div class="neto"><p>${verDeudas ? 'Te deben' : periodoCaja === 'hoy' ? 'Quedó hoy en caja' : 'Quedó este mes en caja'}</p><b class="${grande.length > 9 ? 'largo' : ''}">${grande}</b>${verDeudas ? `<p>${deudas.length} paciente${deudas.length === 1 ? '' : 's'}</p>` : `<p>Entró ${soles(tIng)} y salió ${soles(tGas)}</p>`}</div>
+    ${verDeudas || !dias.some(([, v]) => v) ? '' : `<div class="dias7" role="img" aria-label="Cobrado en los últimos 7 días: ${dias.map(([d, v]) => `${DIAS[aFecha(d).getDay()]} ${soles(v)}`).join(', ')}">${dias.map(([d, v]) => `<div class="${d === f ? 'hoy' : ''}"><i style="height:${Math.round((v / tope) * 82)}px"></i>${DIAS[aFecha(d).getDay()].slice(0, 3)}</div>`).join('')}</div>`}
+    </section>
+    ${verDeudas ? `<section class="bloque"><header><h2>Pacientes que deben</h2></header>
       ${deudas.map(({ p, s }) => `<a class="linea" href="#/paciente/${p.id}/cuenta"><div><b>${esc(p.nombre)}</b><small>${esc(p.celular || '')}</small></div><span class="monto-debe">${soles(s)}</span></a>`).join('') || '<p class="vacio">Nadie debe.</p>'}</section>` : `
-    <div class="tarjetas">
-      <div class="tarjeta"><small>Ingresos</small><b>${soles(tIng)}</b></div>
-      <div class="tarjeta"><small>Gastos</small><b>${soles(tGas)}</b></div>
-      <div class="tarjeta naranja"><small>Neto</small><b>${soles(tIng - tGas)}</b></div>
-    </div>
+    <div class="acciones-rapidas"><button class="btn primario" id="cobrarCaja">Cobrar</button><button class="btn" id="gasto">Gasto</button><button class="btn" id="venderCaja">Vender</button></div>
     ${porMedio.length ? `<div class="medios">${porMedio.map(([m, v]) => `<span><small>${m}</small>${soles(v)}</span>`).join('')}</div>` : ''}
-    <div class="acciones-rapidas"><button class="btn primario" id="cobrarCaja">Registrar pago</button><button class="btn" id="gasto">Registrar gasto</button><button class="btn" id="venderCaja">Vender producto</button></div>
     <section class="bloque"><header><h2>Movimientos</h2></header>
       ${movs.map((m) => `<button class="linea mov ${m.tipo === 'ing' ? 'pago' : 'cargo'}" ${m.tipo === 'gas' ? `data-gasto="${m.id}"` : `data-mov="pagos/${m.id}"`}><div><b>${esc(m.tipo === 'ing' ? m.nombre || 'Paciente' : m.concepto)}</b><small>${fechaCorta(m.fecha)} · ${m.medio || ''} ${m.tipo === 'ing' ? '· ' + esc(m.concepto) : '· gasto'}</small></div><span>${m.tipo === 'ing' ? '+' : '−'} ${soles(m.monto)}</span></button>`).join('') || '<p class="vacio">Sin movimientos.</p>'}
     </section>`}`;
@@ -1342,7 +1374,7 @@ const lineaProducto = (x) => `<a class="linea" href="#/producto?${x.id}"><div><b
 // Número rojo en la pestaña Más con los productos por reponer
 async function marcarStock() {
   const n = (await inventario()).filter((x) => x.nivel !== 'bien').length;
-  const a = $('.barra-inferior [data-sec=mas]');
+  const a = $('#botonMas');
   $('.globo', a)?.remove();
   if (n) a.insertAdjacentHTML('beforeend', `<i class="globo" aria-label="${n} productos por reponer">${n}</i>`);
 }
@@ -1356,7 +1388,7 @@ const cantidad = (etq, v = '', extra = '') => entrada('cantidad', etq, v, `input
 
 vistas.productos = async () => {
   const l = await inventario(), bajos = l.filter((x) => x.nivel !== 'bien').length;
-  return `<a href="#/mas" class="volver">${ic('atras')}Más</a><h1>Productos</h1>
+  return `${portada('#/mas', 'Más', `Productos`)}
     ${bajos ? `<p class="banda alerta-banda">${bajos === 1 ? 'Hay 1 producto' : `Hay ${bajos} productos`} por reponer.</p>` : ''}
     <div class="acciones-rapidas"><button class="btn primario" id="nuevoProd">${ic('mas')}Añadir producto</button>${l.length ? '<button class="btn" id="venderProd">Vender</button>' : ''}</div>
     ${l.length ? `<div class="lista">${l.map(lineaProducto).join('')}</div><p class="ayuda">Toca un producto para vender, anotar mercadería o corregir la cantidad.</p>` : `<div class="vacio-guia">${ic('caja')}<p>Añade lo que vendes o usas: cremas, plantillas, separadores. La app descuenta cada venta y te avisa cuando se acaba.</p></div>`}`;
@@ -1372,7 +1404,7 @@ vistas.producto = async (id) => {
   const [movs, pacientes] = await Promise.all([db.todos('stock'), db.todos('pacientes')]);
   const nom = Object.fromEntries(pacientes.map((p) => [p.id, p.nombre]));
   const l = movs.filter((m) => m.productoId === id).sort((a, b) => b.creado.localeCompare(a.creado));
-  return `<a href="#/productos" class="volver">${ic('atras')}Productos</a><h1>${esc(x.nombre)}</h1>
+  return `${portada('#/productos', 'Productos', `${esc(x.nombre)}`)}
     <div class="saldo ${x.nivel === 'agotado' ? 'debe' : ''}"><small>En inventario</small><b>${x.hay}</b>${x.nivel === 'bien' ? '' : fichaStock(x)}</div>
     <div class="acciones-rapidas"><button class="btn primario" id="vender" ${x.hay > 0 ? '' : 'disabled'}>Vender</button><button class="btn" id="compra">Llegó mercadería</button><button class="btn" id="uso" ${x.hay > 0 ? '' : 'disabled'}>Usado o perdido</button><button class="btn" id="conteo">Corregir cantidad</button></div>
     <section class="bloque"><header><h2>Precio</h2><button class="enlace" id="editar">Editar</button></header><p><b>${x.precio ? soles(x.precio) : 'Sin precio'}</b></p><p class="ayuda">Te avisa cuando queden ${x.minimo} o menos.</p></section>
@@ -1470,23 +1502,25 @@ async function borrarVenta(ventaId) {
 }
 
 // ---------- más ----------
-const VERSION_APP = '12'; // igual que el número de VERSION en sw.js
+const VERSION_APP = '13'; // igual que el número de VERSION en sw.js
 let eventoInstalar = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); eventoInstalar = e; });
 vistas.mas = async () => {
   const instalada = matchMedia('(display-mode: standalone)').matches;
   const porReponer = (await inventario()).filter((x) => x.nivel !== 'bien').length;
-  return `<img class="logo-mas" src="logo.png" alt="PodoVital, podología y biomecánica">
-    <nav class="menu">
-      <a href="#/servicios">${ic('lista')}<span><b>Servicios y precios</b><small>Lo que ofreces, duración y paquetes</small></span></a>
-      <a href="#/productos">${ic('caja')}<span><b>Productos e inventario</b><small>${porReponer ? `<span class="alerta rojo">${porReponer} por reponer</span>` : 'Precios, ventas y cuánto queda'}</small></span></a>
-      <a href="#/consentimientos">${ic('firma')}<span><b>Consentimientos</b><small>Procedimientos, riesgos y textos</small></span></a>
-      <a href="#/modelo">${ic('cubo')}<span><b>Pie en 3D</b><small>Para explicarle al paciente</small></span></a>
-      <a href="#/ia">${ic('chispa')}<span><b>Inteligencia artificial</b><small>Asistente con Gemini</small></span></a>
-      <a href="#/copia">${ic('copia')}<span><b>Copia y Excel</b><small>Guardar, recuperar o exportar los datos</small></span></a>
-      <a href="#/centro">${ic('casa')}<span><b>Datos del centro</b><small>Especialista, colegiatura, dirección</small></span></a>
-      <a href="#/seguridad">${ic('candado')}<span><b>Bloqueo con PIN</b><small>Pide un código al abrir</small></span></a>
-      ${instalada ? '' : `<a href="#/instalar">${ic('celular')}<span><b>Instalar en el celular</b><small>Ícono en la pantalla de inicio</small></span></a>`}
+  const op = (href, i, t, d) => `<a href="#/${href}">${ic(i)}<span><b>${t}</b><small>${d}</small></span></a>`;
+  return `${portada('', '', 'Más')}
+    <h2 class="titulo-menu">Tu consultorio</h2><nav class="menu">
+      ${op('servicios', 'lista', 'Servicios y precios', 'Lo que ofreces, duración y paquetes')}
+      ${op('productos', 'caja', 'Productos e inventario', porReponer ? `<span class="alerta rojo">${porReponer} por reponer</span>` : 'Precios, ventas y cuánto queda')}
+      ${op('consentimientos', 'firma', 'Consentimientos', 'Procedimientos, riesgos y textos')}
+      ${op('modelo', 'pie', 'Pie en 3D', 'Para explicarle al paciente')}
+      ${op('ia', 'chispa', 'Inteligencia artificial', 'Asistente con Gemini')}</nav>
+    <h2 class="titulo-menu">Tu marca y tus datos</h2><nav class="menu">
+      ${op('centro', 'casa', 'Datos y marca del centro', 'Logotipo, color, firma y dirección')}
+      ${op('copia', 'copia', 'Copia y Excel', 'Guardar, recuperar o exportar los datos')}
+      ${op('seguridad', 'candado', 'Bloqueo con PIN', 'Pide un código al abrir')}
+      ${instalada ? '' : op('instalar', 'celular', 'Instalar en el celular', 'Ícono en la pantalla de inicio')}
     </nav>
     <p class="ayuda centro">Los datos se guardan solo en este celular. Haz copias seguido.</p>
     <p class="ayuda centro">Versión ${VERSION_APP}<br><button class="enlace" id="actualizar">Buscar actualización</button></p>`;
@@ -1507,7 +1541,7 @@ vistas.mas.despues = () => {
   };
 };
 
-vistas.servicios = async () => `<a href="#/mas" class="volver">${ic('atras')}Más</a><h1>Servicios y precios</h1>
+vistas.servicios = async () => `${portada('#/mas', 'Más', `Servicios y precios`)}
   <div class="lista">${servicios.map((s) => `<button class="linea" data-serv="${s.id}"><div><b>${esc(s.nombre)}</b><small>${s.duracion} min${s.sesiones ? ` · paquete de ${s.sesiones} sesiones cada ${s.intervaloDias} días` : ''}</small></div><span class="${s.precio ? '' : 'falta'}">${s.precio ? soles(s.precio) : 'Sin precio'}</span></button>`).join('')}</div>
   <button class="btn ancho" id="nuevoServ">Añadir servicio</button>
   <p class="ayuda">Los paquetes son tratamientos por sesiones (por ejemplo, hongos en 6 sesiones). El precio de un paquete es el total; se cobra al abrirlo.</p>`;
@@ -1531,12 +1565,18 @@ async function formServicio(s) {
 }
 
 vistas.centro = async () => {
-  const [c, firma] = await Promise.all([centro(), firmaProf()]);
-  return `<a href="#/mas" class="volver">${ic('atras')}Más</a><h1>Datos del centro</h1>
+  const [c, firma, m] = await Promise.all([centro(), firmaProf(), marcaCentro()]);
+  return `${portada('#/mas', 'Más', `Datos del centro`)}
   <form id="formCentro" class="bloque">
     ${entrada('nombre', 'Nombre del centro', c.nombre)}${entrada('especialista', 'Especialista', c.especialista, 'placeholder="Nombre del podólogo(a)"')}
     ${entrada('colegiatura', 'Colegiatura', c.colegiatura, 'placeholder="Ej.: CTMP 0000"')}${entrada('direccion', 'Dirección', c.direccion)}${entrada('telefono', 'Teléfono', c.telefono)}
     <button class="btn primario ancho">Guardar</button></form>
+  <section class="bloque"><h2>Logotipo y color</h2>
+    <div class="vista-logo"><img src="${m.logo || 'logo.png'}" alt="Logotipo del centro"></div>
+    <label class="btn ancho">${ic('clip')}Cambiar el logotipo<input type="file" accept="image/*" id="subirLogo" hidden></label>
+    ${m.logo ? '<button class="enlace" id="quitarLogo">Volver al logotipo de PodoVital</button>' : ''}
+    <div class="colores" role="radiogroup" aria-label="Color de la app">${Object.entries(COLORES).map(([k, v]) => `<label><input type="radio" name="colorMarca" value="${k}" aria-label="${v[4]}" ${k === m.color ? 'checked' : ''}><span style="--c:${v[0]}">${ic('listo')}</span></label>`).join('')}</div>
+    <p class="ayuda">El logotipo sale en la app, las recetas, los consentimientos y la historia impresa. El ícono del celular no cambia.</p></section>
   <section class="bloque"><h2>Firma y sello</h2>
     ${firma ? `<img class="vista-firma" src="${firma}" alt="Firma y sello guardados">` : '<p>Sube una foto de la firma con el sello, sobre papel blanco. La app quita el fondo.</p>'}
     <label class="btn ancho">${ic('clip')}${firma ? 'Cambiar la imagen' : 'Subir la imagen'}<input type="file" accept="image/*" id="subirFirma" hidden></label>
@@ -1544,7 +1584,11 @@ vistas.centro = async () => {
     <p class="ayuda">Sale en recetas, indicaciones, consentimientos y la historia impresa. Se guarda solo en este celular y en tus copias de seguridad.</p></section>
   <p class="ayuda">Aparecen en los recordatorios, la historia impresa, los consentimientos y las recetas.</p>`;
 };
-vistas.centro.despues = () => { $('#formCentro').onsubmit = async (e) => { e.preventDefault(); await db.ajuste('centro', leer(e.target)); aviso('Datos guardados'); };
+vistas.centro.despues = () => { $('#formCentro').onsubmit = async (e) => { e.preventDefault(); await db.ajuste('centro', leer(e.target)); await aplicarMarca(); aviso('Datos guardados'); };
+  const guardarMarca = async (x) => { await db.ajuste('marca', { ...(await marcaCentro()), ...x }); await aplicarMarca(); colorBarra(); };
+  $$('[name=colorMarca]').forEach((r) => (r.onchange = () => guardarMarca({ color: r.value })));
+  $('#subirLogo').onchange = async (e) => { const a = e.target.files[0]; if (!a) return; try { await guardarMarca({ logo: await prepararLogo(a) }); aviso('Logotipo guardado'); irA(); } catch (x) { alert(x.message || 'No se pudo leer la imagen.'); } };
+  $('#quitarLogo')?.addEventListener('click', async () => { if (confirm('¿Quitar este logotipo y volver al de PodoVital?')) { await guardarMarca({ logo: '' }); irA(); } });
   $('#subirFirma').onchange = async (e) => {
     const a = e.target.files[0]; if (!a) return;
     try { await db.ajuste('firmaProf', await limpiarFirma(a)); aviso('Firma guardada'); irA(); } catch (x) { alert(x.message || 'No se pudo leer la imagen.'); }
@@ -1592,7 +1636,7 @@ vistas.copia = async () => {
   const [pacientes, fotos] = await Promise.all([db.todos('pacientes'), db.todos('fotos')]);
   const pesoFotos = fotos.reduce((s, f) => s + (f.blob?.size || 0), 0);
   const est = await navigator.storage?.estimate?.().catch(() => null);
-  return `<a href="#/mas" class="volver">${ic('atras')}Más</a><h1>Copia y exportar</h1>
+  return `${portada('#/mas', 'Más', `Copia y exportar`)}
     <section class="bloque"><h2>Copia de seguridad</h2>
     <p>Todo (pacientes, historias, fotos, agenda y caja) vive solo en este celular. Si se pierde, se roba o se borra el navegador, sin copia se pierde todo.</p>
     <p><b>Última copia:</b> ${ultima ? fechaCorta(ultima.slice(0, 10)) : 'nunca'} · ${pacientes.length} pacientes</p>
@@ -1626,7 +1670,7 @@ vistas.copia.despues = () => {
         if (!confirm('Este celular ya tiene pacientes. Si recuperas la copia, se REEMPLAZA todo lo actual por lo de la copia. ¿Continuar?')) return;
         n = await db.importar(txt, { reemplazar: true });
       }
-      await cargarServicios();
+      await cargarServicios(); await aplicarMarca();
       aviso(`Copia recuperada: ${n} pacientes`);
       location.hash = '#/inicio';
     } catch (err) { alert(err.message); }
@@ -1637,7 +1681,7 @@ vistas.copia.despues = () => {
 async function hash(t) { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('podovital:' + t)); return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join(''); }
 vistas.seguridad = async () => {
   const tiene = !!(await db.ajuste('pin'));
-  return `<a href="#/mas" class="volver">${ic('atras')}Más</a><h1>Bloqueo con PIN</h1>
+  return `${portada('#/mas', 'Más', `Bloqueo con PIN`)}
     <section class="bloque"><p>${tiene ? 'El PIN está activado: se pide al abrir y tras 5 minutos fuera de la app.' : 'Pide un código de 4 a 6 números al abrir la app, por si alguien más usa el celular.'}</p>
     <button class="btn primario ancho" id="ponerPin">${tiene ? 'Cambiar PIN' : 'Activar PIN'}</button>
     ${tiene ? '<button class="btn ancho" id="quitarPin">Quitar PIN</button>' : ''}
@@ -1676,7 +1720,7 @@ vistas.instalar = async () => {
   const ios = /iphone|ipad/i.test(navigator.userAgent);
   const android = `<h2>En Android</h2><ol><li>Abre <b>manuql14-boop.github.io/podovital</b> en <b>Chrome</b>.</li><li>Toca los <b>tres puntos ⋮</b> arriba a la derecha.</li><li>Elige <b>Instalar app</b> (o <b>Agregar a la pantalla principal</b>) y confirma.</li><li>Busca el ícono de PodoVital en tu pantalla de inicio.</li></ol>`;
   const iphone = `<h2>En iPhone</h2><ol><li>Abre <b>manuql14-boop.github.io/podovital</b> en <b>Safari</b> (no en Chrome).</li><li>Toca <b>Compartir</b> (el cuadrado con la flecha hacia arriba).</li><li>Baja y elige <b>Agregar a inicio</b> → <b>Agregar</b>.</li></ol>`;
-  return `<a href="#/mas" class="volver">${ic('atras')}Más</a><h1>Instalar en el celular</h1>
+  return `${portada('#/mas', 'Más', `Instalar en el celular`)}
     ${eventoInstalar ? '<button class="btn primario ancho" id="instalarYa">Instalar PodoVital ahora</button>' : ''}
     <section class="bloque">${ios ? iphone + android : android + iphone}</section>
     <section class="bloque"><h2>Después de instalar</h2><ol><li>Abre PodoVital desde su ícono, siempre en el mismo celular.</li><li><b>Más → Datos del centro</b> y <b>Servicios y precios</b>.</li><li><b>Más → Bloqueo con PIN</b>.</li><li>Cada semana: <b>Más → Copia y Excel → Guardar copia ahora</b> y súbela a tu Drive.</li></ol>
@@ -1820,7 +1864,7 @@ async function abrirAsistente() {
     } catch (e) { charla[charla.length - 1] = { rol: 'model', visto: e.message, texto: '', pendiente: true }; }
     if ($('.chat', f)) pintar(f);
   };
-  hoja('Asistente PodoVital', `<div class="chat"></div>
+  hoja('Asistente', `<div class="chat"></div>
     <div class="escribir"><textarea name="q" rows="2" placeholder="Escribe o dicta tu pregunta"></textarea><button type="button" class="btn primario" id="enviarIA">Enviar</button></div>
     ${charla.length ? '<button type="button" class="enlace" id="nuevaCharla">Empezar otra conversación</button>' : ''}
     <p class="fuente">Los nombres, DNI, celulares y direcciones no se envían: la IA ve «Paciente 1, 2…».</p>`, {
@@ -1834,12 +1878,17 @@ async function abrirAsistente() {
   });
 }
 $('#botonIA').onclick = abrirAsistente;
+const CREAR = { cita: () => formCita({ fecha: location.hash === '#/agenda' ? diaAgenda : hoy() }), paciente: () => nuevoPaciente(), cobrar: () => cobrar(), vender: () => vender(), gasto: () => formGasto(), modelo: () => (location.hash = '#/modelo') };
+$('#botonCrear').onclick = async () => {
+  const k = await hoja('¿Qué hacemos?', `<div class="crear">${[['cita', 'cita', 'Agendar cita'], ['paciente', 'persona', 'Nuevo paciente'], ['cobrar', 'cobro', 'Cobrar'], ['vender', 'caja', 'Vender producto'], ['gasto', 'recibo', 'Anotar gasto'], ['modelo', 'pie', 'Pie en 3D']].map(([c, i, n]) => `<button type="button" data-crear="${c}">${ic(i)}${n}</button>`).join('')}</div>`, { boton: null, alAbrir: (f) => $$('[data-crear]', f).forEach((b) => (b.onclick = () => f.cerrar(b.dataset.crear))) });
+  if (k) CREAR[k]();
+};
 
 vistas.ia = async () => {
   const [k, modo, usos, modelo] = await Promise.all([ia.clave(), ia.modo(), db.ajuste('iaUsos'), db.ajuste('iaModelo')]);
   const plan = modo === 'plan';
-  return `<a href="#/mas" class="volver">${ic('atras')}Más</a><h1>Inteligencia artificial</h1>
-    <p class="ayuda">Responde preguntas de tu agenda y caja, ordena lo que dictas, resume la historia y da apoyo clínico. Toca <b>IA</b> arriba para empezar.</p>
+  return `${portada('#/mas', 'Más', `Inteligencia artificial`)}
+    <p class="ayuda">Responde preguntas de tu agenda y caja, ordena lo que dictas, resume la historia y da apoyo clínico. Toca la estrella de arriba para empezar.</p>
     <div class="segmento"><button type="button" data-modo-ia="plan" class="${plan ? 'activo' : ''}">Mi plan de Gemini</button><button type="button" data-modo-ia="clave" class="${plan ? '' : 'activo'}">Con una clave</button></div>
     ${plan ? `<section class="bloque"><h2>Tu plan de Gemini, sin pagos nuevos</h2>
       <p>No hay nada que configurar. En cada consulta la app prepara el texto sin nombres, abre tu Gemini para que lo pegues y tú traes la respuesta.</p>
@@ -1878,19 +1927,32 @@ async function irA() {
   const [nombre, ...resto] = ruta.split('/');
   const vista = vistas[nombre] || vistas.inicio;
   const arg = nombre === 'paciente' ? resto.join('/') : q;
-  const y = irA.ultima === location.hash ? scrollY : 0;
-  principal.innerHTML = await vista(arg);
-  await vista.despues?.(arg);
+  const misma = irA.ultima === location.hash, turno = (irA.turno = (irA.turno || 0) + 1), html = await vista(arg);
+  if (turno !== irA.turno) return; // ya se pidió otra pantalla
+  const seccion = { paciente: 'pacientes', servicios: 'mas', productos: 'mas', producto: 'mas', centro: 'mas', copia: 'mas', seguridad: 'mas', instalar: 'mas', ia: 'mas', consentimientos: 'mas', modelo: 'inicio' }[nombre] || nombre;
+  const pintar = () => {
+    const y = misma ? scrollY : 0;
+    principal.innerHTML = html; document.body.dataset.vista = nombre;
+    $$('.barra-inferior a').forEach((a) => { const si = a.dataset.sec === seccion; a.classList.toggle('activo', si); si ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); });
+    nombre === 'mas' ? $('#botonMas').setAttribute('aria-current', 'page') : $('#botonMas').removeAttribute('aria-current');
+    colorBarra(); scrollTo(0, y);
+  };
+  if (!misma && irA.ultima && document.startViewTransition && !document.hidden && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const t = document.startViewTransition(pintar); t.ready.catch(() => {}); t.finished.catch(() => {});
+    await t.updateCallbackDone;
+  } else pintar();
   irA.ultima = location.hash;
   marcarStock();
-  scrollTo(0, y);
-  const seccion = { paciente: 'pacientes', servicios: 'mas', productos: 'mas', producto: 'mas', centro: 'mas', copia: 'mas', seguridad: 'mas', instalar: 'mas', ia: 'mas', consentimientos: 'mas', modelo: 'inicio' }[nombre] || nombre;
-  $$('.barra-inferior a').forEach((a) => a.classList.toggle('activo', a.dataset.sec === seccion));
+  await vista.despues?.(arg);
 }
+// La franja del sistema (hora y batería) sigue el color de la cabecera
+const colorBarra = () => { $('meta[name=theme-color]').content = ['paciente', 'modelo'].includes(document.body.dataset.vista) ? '#1D232B' : getComputedStyle(document.documentElement).getPropertyValue('--marca').trim(); };
 window.addEventListener('hashchange', irA);
+window.addEventListener('scroll', () => document.body.classList.toggle('bajo', scrollY > 6), { passive: true });
 
 (async function iniciar() {
   await cargarServicios();
+  await aplicarMarca();
   await pedirPin();
   await irA();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

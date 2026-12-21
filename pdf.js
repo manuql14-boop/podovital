@@ -3,7 +3,7 @@ const ANCHO = 420, ALTO = 595, M = 34;
 const N = [278,278,355,556,556,889,667,191,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,278,278,584,584,584,556,1015,667,667,722,722,667,611,778,722,278,500,667,556,833,722,778,667,778,722,667,611,722,667,944,667,667,611,278,278,278,469,556,333,556,556,500,556,556,278,556,556,222,222,500,222,833,556,556,556,556,333,500,278,556,500,722,500,500,500,334,260,334,584];
 const B = [278,333,474,556,556,889,722,238,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,333,333,584,584,584,611,975,722,722,722,722,667,611,778,722,278,556,722,611,833,722,778,667,778,722,667,611,722,667,944,667,667,611,333,278,333,584,556,333,556,611,556,611,556,333,611,611,278,278,556,278,889,611,611,611,611,389,556,333,611,556,778,556,556,500,389,280,389,584];
 const WIN = { '€': 128, '‚': 130, '„': 132, '…': 133, '‘': 145, '’': 146, '“': 147, '”': 148, '•': 149, '–': 150, '—': 151, '™': 153 };
-const PIZARRA = '0.133 0.188 0.247', GRIS = '0.36 0.42 0.48', NARANJA = '0.824 0.267 0.047', LINEA = '0.86 0.89 0.92', HUELLA = '0.953 0.963 0.973';
+const PIZARRA = '0.133 0.188 0.247', GRIS = '0.36 0.42 0.48', LINEA = '0.86 0.89 0.92', HUELLA = '0.953 0.963 0.973';
 
 const normal = (t) => String(t ?? '').normalize('NFC').replace(/μ/g, 'µ').replace(/[\u00a0\u2009\u202f\t]/g, ' ').replace(/\r/g, '');
 const codigo = (c) => { const n = c.codePointAt(0); return WIN[c] || ((n >= 32 && n < 127) || (n >= 161 && n < 256) ? n : 0); };
@@ -31,7 +31,8 @@ export function lineas(t, ancho, tam, negrita) {
 }
 
 // logo: { datos: texto binario JPEG, w, h }. d: contenido ya listo para mostrar.
-export function hojaMembretada({ centro: c, logo, sello, titulo, datos = [], continuacion = '', bloques = [], firma = true, anulada = false }) {
+export function hojaMembretada({ centro: c, logo, sello, titulo, datos = [], continuacion = '', bloques = [], firma = true, anulada = false, color = '#B23907' }) {
+  const NARANJA = [1, 3, 5].map((i) => (parseInt(color.slice(i, i + 2), 16) / 255).toFixed(3)).join(' '); // color del centro
   const paginas = []; let o, y;
   const texto = (t, x, yy, tam, { negrita = false, color = PIZARRA } = {}) => o.push(`BT ${color} rg /F${negrita ? 2 : 1} ${tam} Tf ${x.toFixed(2)} ${yy.toFixed(2)} Td ${lit(t)} Tj ET`);
   const recta = (x1, yy, x2, color, g) => o.push(`${color} RG ${g} w ${x1} ${yy.toFixed(2)} m ${x2} ${yy.toFixed(2)} l S`);

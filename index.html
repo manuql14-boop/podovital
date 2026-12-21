@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#FFFFFF">
+  <meta name="theme-color" content="#FF6A2B">
   <meta name="robots" content="noindex">
   <title>PodoVital</title>
   <link rel="manifest" href="manifest.webmanifest">
@@ -16,15 +16,16 @@
 <body>
   <header class="barra-superior">
     <a href="#/inicio" class="marca"><img src="cabecera.png" alt="PodoVital"></a>
-    <button id="botonIA" class="boton-asistente" aria-label="Asistente con IA"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3l1.900 5.600 5.600 1.900-5.600 1.900L11 18l-1.900-5.600-5.600-1.900 5.600-1.900z"/><path d="M19 15.500v5M16.500 18h5"/></svg><span>IA</span></button>
+    <button id="botonIA" class="redondo" aria-label="Asistente con IA"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3l1.900 5.600 5.600 1.900-5.600 1.900L11 18l-1.900-5.600-5.600-1.900 5.600-1.900z"/><path d="M19 15.500v5M16.500 18h5"/></svg></button>
+    <a href="#/mas" id="botonMas" class="redondo" aria-label="Más opciones"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.500 8h15M4.500 16h9"/></svg></a>
   </header>
   <main id="principal"></main>
-  <nav class="barra-inferior">
+  <nav class="barra-inferior" aria-label="Secciones">
     <a href="#/inicio" data-sec="inicio"><svg viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Inicio</a>
     <a href="#/agenda" data-sec="agenda"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>Agenda</a>
+    <button id="botonCrear" class="fab-mas" aria-label="Crear: cita, paciente, cobro o venta"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
     <a href="#/pacientes" data-sec="pacientes"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg>Pacientes</a>
     <a href="#/caja" data-sec="caja"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18"/><circle cx="16" cy="14.5" r="1.5"/></svg>Caja</a>
-    <a href="#/mas" data-sec="mas"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>Más</a>
   </nav>
   <div id="aviso" role="status" hidden></div>
   <div id="bloqueo" hidden>
