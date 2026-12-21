@@ -1,8 +1,8 @@
 // Base de datos local en el celular (IndexedDB). Nada sale del teléfono.
 const NOMBRE = 'podovital';
-const VERSION = 1;
+const VERSION = 2; // 2: tabla recetas
 export const TABLAS = ['pacientes', 'citas', 'atenciones', 'evaluaciones', 'fotos', 'paquetes',
-  'cargos', 'pagos', 'gastos', 'servicios', 'consentimientos', 'ajustes'];
+  'cargos', 'pagos', 'gastos', 'servicios', 'consentimientos', 'recetas', 'ajustes'];
 
 let conexion;
 function abrir() {
@@ -18,7 +18,8 @@ function abrir() {
         if (t === 'citas') s.createIndex('fecha', 'fecha');
       }
     };
-    pet.onsuccess = () => ok(pet.result);
+    pet.onblocked = () => alert('Cierra las otras ventanas de PodoVital para terminar de actualizar.');
+    pet.onsuccess = () => { pet.result.onversionchange = () => { pet.result.close(); location.reload(); }; ok(pet.result); };
     pet.onerror = () => mal(pet.error);
   });
   return conexion;

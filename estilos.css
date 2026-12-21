@@ -302,6 +302,8 @@ ol { padding-left: 20px; } ol li { margin: 6px 0; }
 
 /* impresión: solo la historia o el documento */
 #aviso, .aviso { pointer-events: none; }
+.anulada > p:not(.correccion) { opacity: .55; }
+.med { margin-bottom: 12px; }
 .segmento.dos label { padding: 0; cursor: pointer; }
 .segmento.dos input { position: absolute; opacity: 0; }
 .segmento.dos span { display: block; padding: 10px 6px; border-radius: 10px; }

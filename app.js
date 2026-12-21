@@ -5,6 +5,7 @@ import { libro } from './excel.js';
 import * as ia from './ia.js';
 import { PROCEDIMIENTOS_INICIALES, textoConsentimiento, faltantes, pedidoIA } from './consentimientos.js';
 import { ic } from './iconos.js';
+import { hojaMembretada, cargarLogo, noImprimibles } from './pdf.js';
 const modelo3d = () => import('./pie3d.js'); // se carga solo cuando se usa
 
 // ---------- utilidades de pantalla ----------
@@ -377,7 +378,7 @@ vistas.pacientes.despues = () => {
 async function nuevoPaciente() { const p = await formPaciente(); if (p) location.hash = '#/paciente/' + p.id; }
 
 // ---------- ficha del paciente ----------
-const PESTANAS = [['resumen', 'Resumen'], ['evaluacion', 'Evaluación'], ['atenciones', 'Atenciones'], ['fotos', 'Fotos'], ['cuenta', 'Pagos'], ['documentos', 'Documentos']];
+const PESTANAS = [['resumen', 'Resumen'], ['evaluacion', 'Evaluación'], ['atenciones', 'Atenciones'], ['recetas', 'Recetas'], ['fotos', 'Fotos'], ['cuenta', 'Pagos'], ['documentos', 'Documentos']];
 vistas.paciente = async (arg) => {
   const [id, pest = 'resumen'] = arg.split('/');
   const p = await db.uno('pacientes', id);
@@ -806,6 +807,126 @@ async function cobrar(pacienteId) {
   irA();
 }
 
+// ----- recetas -----
+// La especialista escribe cada medicamento y su dosis; ni la app ni la IA los sugieren.
+const VIAS = ['Tópica (sobre la piel)', 'Oral', 'Otra'];
+const TIPO_RECETA = { receta: 'Receta', indicaciones: 'Indicaciones de cuidado' };
+const CAMPOS_MED = [['nombre', 'Medicamento (nombre genérico)'], ['presentacion', 'Concentración y forma'], ['posologia', 'Dosis y cada cuánto'], ['duracion', 'Por cuánto tiempo']];
+PEST.recetas = async (p) => {
+  const l = (await db.dePaciente('recetas', p.id)).sort((a, b) => b.creado.localeCompare(a.creado));
+  return `<button class="btn primario ancho" id="nuevaReceta">${ic('mas')}Nueva receta o indicaciones</button>
+    ${l.map((r) => `<article class="bloque ${r.anulada ? 'anulada' : ''}"><header><h2>${TIPO_RECETA[r.tipo]}</h2><small>${fechaCorta(r.fecha)}</small></header>
+      ${r.anulada ? `<p class="correccion"><b>Anulada el ${fechaCorta(r.anulada.fecha)}.</b> ${esc(r.anulada.motivo)}</p>` : ''}
+      ${(r.medicamentos || []).map((m, i) => `<p><b>${i + 1}. ${esc(m.nombre)}</b>, ${esc(m.presentacion)}<br><small>${esc([m.posologia, m.duracion].filter(Boolean).join('. '))}</small></p>`).join('')}
+      ${r.indicaciones ? `<p>${esc(r.indicaciones).replace(/\n/g, '<br>')}</p>` : ''}
+      <button class="btn ancho" data-enviar-receta="${r.id}">Enviar o descargar PDF</button>
+      <div class="pie-doc"><button class="enlace" data-copiar-receta="${r.id}">Usar como base</button>${r.anulada ? '' : `<button class="enlace peligro-texto" data-anular="${r.id}">Anular</button>`}</div></article>`).join('') || `<div class="vacio-guia">${ic('firma')}<p>Aún no hay recetas para este paciente.</p></div>`}`;
+};
+PEST.recetas.despues = (p) => {
+  $('#nuevaReceta').onclick = () => formReceta(p);
+  $$('[data-enviar-receta]').forEach((b) => (b.onclick = async () => entregarReceta(await db.uno('recetas', b.dataset.enviarReceta))));
+  $$('[data-copiar-receta]').forEach((b) => (b.onclick = async () => formReceta(p, await db.uno('recetas', b.dataset.copiarReceta))));
+  $$('[data-anular]').forEach((b) => (b.onclick = async () => {
+    const d = await hoja('Anular', `<p>El documento se conserva y su PDF sale marcado como anulado.</p>${texto('motivo', 'Motivo', '', 'required data-nombre="Motivo"')}`, { boton: 'Anular' });
+    if (!d) return;
+    const r = await db.uno('recetas', b.dataset.anular);
+    r.anulada = { fecha: hoy(), motivo: d.motivo };
+    await db.guardar('recetas', r); irA();
+  }));
+};
+const sinTildes = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+async function formReceta(p, base) {
+  if (!(p = await registrado(p))) return;
+  const c = await centro(), a = p.antecedentes || {};
+  let meds = structuredClone(base?.medicamentos?.length ? base.medicamentos : [{}]);
+  const cuidado = [a.alergias && `Alergias: ${a.alergias}`, a.medicacion && `Toma: ${a.medicacion}`, a.anticoagulantes && 'Toma anticoagulantes', a.diabetes && 'Diabetes', a.hta && 'Hipertensión', a.otros && `Otros: ${a.otros}`].filter(Boolean);
+  const pintarMeds = () => meds.map((m, i) => `<fieldset class="lado med"><legend>Medicamento ${i + 1}</legend>
+    ${CAMPOS_MED.slice(0, 2).map(([k, n], j) => entrada(`m${i}_${k}`, n, m[k], `required placeholder="${j ? 'Ej.: crema, tabletas, con su concentración' : 'Principio activo'}" autocomplete="off"`)).join('')}
+    ${campo('Vía', `<select name="m${i}_via">${opciones(VIAS, m.via)}</select>`)}
+    ${CAMPOS_MED.slice(2).map(([k, n]) => entrada(`m${i}_${k}`, n, m[k], 'required autocomplete="off"')).join('')}
+    ${entrada(`m${i}_cantidad`, 'Cantidad total (opcional)', m.cantidad, 'autocomplete="off"')}
+    ${meds.length > 1 ? `<button type="button" class="enlace peligro-texto" data-quitar-med="${i}">Quitar</button>` : ''}</fieldset>`).join('');
+  const d = await hoja('Receta o indicaciones', `
+    <div class="segmento dos"><label><input type="radio" name="tipo" value="receta" ${base?.tipo === 'indicaciones' ? '' : 'checked'}><span>Receta</span></label><label><input type="radio" name="tipo" value="indicaciones" ${base?.tipo === 'indicaciones' ? 'checked' : ''}><span>Indicaciones de cuidado</span></label></div>
+    ${cuidado.length ? `<p class="banda"><b>Antes de recetar:</b> ${esc(cuidado.join('. '))}.</p>` : '<p class="recordatorio">Sin alergias ni medicación registradas. Pregúntale antes de recetar.</p>'}
+    <div id="soloReceta"><p class="ayuda">En Perú solo recetan medicamentos los profesionales autorizados por ley. La farmacia puede pedir la hoja firmada y sellada.</p>
+      ${c.especialista && c.colegiatura ? '' : '<p class="recordatorio">Faltan tu nombre o tu colegiatura. Complétalos en Más → Datos del centro para que salgan en la hoja.</p>'}
+      <div id="meds"></div><button type="button" class="enlace" id="otroMed">${ic('mas')}Añadir otro medicamento</button>
+      ${entrada('vence', 'Receta válida hasta', '', `type="date" required min="${hoy()}"`)}</div>
+    ${texto('indicaciones', 'Indicaciones', base?.indicaciones, 'rows="5" placeholder="Cuidados, curaciones, calzado, signos de alarma…" data-nombre="Indicaciones"')}
+    ${entrada('control', 'Próximo control', '', 'type="date"')}`, {
+    boton: 'Guardar y crear PDF',
+    alAbrir: (f) => {
+      const guardarMeds = () => { meds = meds.map((_, i) => Object.fromEntries([...CAMPOS_MED.map(([k]) => k), 'via', 'cantidad'].map((k) => [k, f.elements[`m${i}_${k}`].value.trim()]))); };
+      const ver = () => {
+        $('#meds', f).innerHTML = pintarMeds();
+        $$('[data-quitar-med]', f).forEach((b) => (b.onclick = () => { guardarMeds(); meds.splice(+b.dataset.quitarMed, 1); ver(); }));
+      };
+      ver();
+      $('#otroMed', f).onclick = () => { guardarMeds(); meds.push({}); ver(); f.elements[`m${meds.length - 1}_nombre`].focus(); };
+      const tipo = () => ($('#soloReceta', f).hidden = f.elements.tipo.value !== 'receta');
+      $$('[name=tipo]', f).forEach((r) => (r.onchange = tipo)); tipo();
+      f.addEventListener('submit', (e) => {
+        guardarMeds();
+        const receta = f.elements.tipo.value === 'receta';
+        const parar = (t) => { e.preventDefault(); e.stopImmediatePropagation(); aviso(t); };
+        if (!receta && !f.elements.indicaciones.value.trim()) return parar('Escribe las indicaciones');
+        const raros = noImprimibles([f.elements.indicaciones.value, ...(receta ? meds.flatMap((m) => Object.values(m)) : [])].join(' '));
+        if (raros.length) return parar(`Este símbolo no se puede imprimir: ${raros.join(' ')}. Escríbelo con letras.`);
+        // coincidencia directa con una alergia anotada; no reemplaza revisar la ficha
+        const alergias = sinTildes(a.alergias).split(/[^a-zñ]+/).filter((x) => x.length > 4);
+        const choque = receta && meds.find((m) => alergias.some((x) => sinTildes(m.nombre).includes(x.replace(/s$/, ''))));
+        if (choque && !confirm(`ATENCIÓN: ${choque.nombre} coincide con una alergia anotada en su ficha (${a.alergias}). ¿Continuar de todos modos?`)) return parar('Revisa el medicamento');
+      }, { capture: true });
+    },
+  });
+  if (!d) return;
+  const receta = d.tipo === 'receta';
+  // se guardan también los datos con los que se emitió, para que el PDF no cambie después
+  const r = await db.guardar('recetas', { pacienteId: p.id, fecha: hoy(), tipo: d.tipo, medicamentos: receta ? meds : [], vence: receta ? d.vence : '', indicaciones: d.indicaciones, control: d.control, emisor: { nombre: c.nombre, especialista: c.especialista, colegiatura: c.colegiatura, direccion: c.direccion, telefono: c.telefono }, paciente: { nombre: p.nombre, dni: p.dni, edad: edad(p.nacimiento), alergias: a.alergias || '' } });
+  aviso('Guardado'); irA();
+  entregarReceta(r);
+}
+async function pdfReceta(r) {
+  const p = r.paciente, titulo = TIPO_RECETA[r.tipo];
+  const limpio = (t) => { const x = String(t || ''); return noImprimibles(x).reduce((s, ch) => s.replaceAll(ch, ' '), x); }; // solo para datos del membrete y nombre
+  const datos = hojaMembretada({
+    centro: Object.fromEntries(Object.entries(r.emisor).map(([k, v]) => [k, limpio(v)])), logo: await cargarLogo('logo.png'), titulo, anulada: !!r.anulada,
+    continuacion: `${limpio(p.nombre)}, ${fechaCorta(r.fecha)}`,
+    datos: [[['Paciente', limpio(p.nombre)]], [['DNI', limpio(p.dni)], ['Edad', p.edad != null ? `${p.edad} años` : '']], [['Fecha', fechaCorta(r.fecha)], ['Válida hasta', r.vence && fechaCorta(r.vence)]], [['Alergias', limpio(p.alergias)]], [['Próximo control', r.control && fechaCorta(r.control)]]],
+    bloques: [
+      ...r.medicamentos.map((m, i) => ({ numero: i + 1, titulo: m.nombre, lineas: [m.presentacion, `Vía: ${m.via.toLowerCase()}`, `Dosis: ${m.posologia}`, `Duración: ${m.duracion}`, m.cantidad && `Cantidad: ${m.cantidad}`] })),
+      r.indicaciones && { titulo: 'Indicaciones', lineas: [r.indicaciones] },
+    ].filter(Boolean),
+  });
+  const nombre = `${r.tipo === 'receta' ? 'Receta' : 'Indicaciones'}-${sinTildes(p.nombre).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}-${r.fecha}.pdf`;
+  return new File([datos], nombre, { type: 'application/pdf' });
+}
+async function entregarReceta(r) {
+  let archivo;
+  try { archivo = await pdfReceta(r); } catch (e) { return alert('No se pudo crear el PDF: ' + e.message); }
+  const p = await db.uno('pacientes', r.pacienteId), titulo = TIPO_RECETA[r.tipo];
+  const msg = `Hola ${p.nombre.split(' ')[0]}, le enviamos ${r.tipo === 'receta' ? 'su receta' : 'sus indicaciones de cuidado'} de ${r.emisor.nombre}.`;
+  const puede = !!navigator.canShare?.({ files: [archivo] });
+  const url = enlaceWhatsApp(p.celular, msg);
+  hoja(`${titulo} en PDF`, `<p>${esc(p.nombre)}${p.celular ? ', ' + esc(p.celular) : ''}</p>
+    ${r.anulada ? '<p class="banda">Está anulada: el PDF sale marcado así.</p>' : ''}
+    <button type="button" class="btn wa ancho" id="waReceta">Enviar por WhatsApp</button>
+    <p class="ayuda">${puede ? 'Elige WhatsApp, busca el chat del paciente y confirma que sea la persona correcta antes de enviar.' : 'Se descarga el PDF y se abre el chat del paciente: toca el clip y adjunta el archivo de Descargas.'}</p>
+    <button type="button" class="btn ancho" id="bajarReceta">Descargar PDF</button>
+    ${r.tipo === 'receta' ? '<p class="ayuda">El PDF sale con espacio para tu firma y sello. Para la farmacia, imprímelo y fírmalo.</p>' : ''}`, {
+    boton: null,
+    alAbrir: (f) => {
+      $('#bajarReceta', f).onclick = () => { descargar(archivo, archivo.name); aviso('PDF en Descargas'); };
+      $('#waReceta', f).onclick = async () => {
+        if (puede) { try { await navigator.share({ files: [archivo], text: msg }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+        descargar(archivo, archivo.name);
+        if (url) window.open(url, '_blank'); else aviso('PDF descargado. El paciente no tiene un celular válido');
+      };
+    },
+  });
+}
+
 // ----- consentimientos -----
 // Catálogo editable: se guarda en los ajustes, así entra en las copias
 async function procedimientos() { return (await db.ajuste('procedimientos')) || structuredClone(PROCEDIMIENTOS_INICIALES); }
@@ -1025,7 +1146,7 @@ function imprimirHTML(html) {
   setTimeout(() => { window.print(); }, 300);
 }
 async function imprimirHistoria(p) {
-  const [evals, atenciones] = await Promise.all([db.dePaciente('evaluaciones', p.id), db.dePaciente('atenciones', p.id)]);
+  const [evals, atenciones, recetas] = await Promise.all(['evaluaciones', 'atenciones', 'recetas'].map((t) => db.dePaciente(t, p.id)));
   const a = p.antecedentes || {};
   const img = {};
   for (const e of evals) img[e.id] = await capturas3D(e.marcas);
@@ -1036,6 +1157,7 @@ async function imprimirHistoria(p) {
     ${evals.sort((x, y) => y.fecha.localeCompare(x.fecha)).map((e) => `<section class="imp-bloque"><h2>Evaluación ${fechaCorta(e.fecha)}${e.riesgo != null ? ' · riesgo ' + RIESGOS[e.riesgo].nombre.toLowerCase() + ' (IWGDF 2023)' : ''}</h2>
       ${anamnesisHTML(e)}<div class="imp-pod">${tiene2D(e.marcas) ? dibujar(e.marcas) : ''}<div class="capturas">${img[e.id]}</div></div>${leyendaMarcas(e.marcas)}${resumenLado('der', e.der)}${resumenLado('izq', e.izq)}
       ${e.pisada ? `<p><b>Pisada:</b> ${esc(e.pisada)}</p>` : ''}${e.biomecanica ? `<p><b>Biomecánica:</b> ${esc(e.biomecanica)}</p>` : ''}${e.diagnostico ? `<p><b>Impresión / plan:</b> ${esc(e.diagnostico)}</p>` : ''}</section>`).join('')}
+    ${recetas.length ? `<h2>Recetas e indicaciones</h2>${recetas.sort((x, y) => y.creado.localeCompare(x.creado)).map((r) => `<p><b>${fechaCorta(r.fecha)}, ${TIPO_RECETA[r.tipo].toLowerCase()}${r.anulada ? ' (anulada)' : ''}:</b> ${esc([...r.medicamentos.map((m) => `${m.nombre} ${m.presentacion}, ${m.posologia}, ${m.duracion}`), r.indicaciones].filter(Boolean).join('; '))}</p>`).join('')}` : ''}
     <h2>Atenciones</h2>${atenciones.sort((x, y) => y.fecha.localeCompare(x.fecha)).map(tarjetaAtencion).join('') || '<p>Sin atenciones.</p>'}
     <p class="imp-firma">Firma y sello</p>`);
 }
@@ -1102,7 +1224,7 @@ async function formGasto(g = {}) {
 }
 
 // ---------- más ----------
-const VERSION_APP = '9'; // igual que el número de VERSION en sw.js
+const VERSION_APP = '10'; // igual que el número de VERSION en sw.js
 let eventoInstalar = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); eventoInstalar = e; });
 vistas.mas = async () => {
@@ -1167,13 +1289,13 @@ vistas.centro = async () => {
     ${entrada('nombre', 'Nombre del centro', c.nombre)}${entrada('especialista', 'Especialista', c.especialista, 'placeholder="Nombre del podólogo(a)"')}
     ${entrada('colegiatura', 'Colegiatura', c.colegiatura, 'placeholder="Ej.: CTMP 0000"')}${entrada('direccion', 'Dirección', c.direccion)}${entrada('telefono', 'Teléfono', c.telefono)}
     <button class="btn primario ancho">Guardar</button></form>
-  <p class="ayuda">Aparecen en los recordatorios, la historia impresa y los consentimientos.</p>`;
+  <p class="ayuda">Aparecen en los recordatorios, la historia impresa, los consentimientos y las recetas.</p>`;
 };
 vistas.centro.despues = () => { $('#formCentro').onsubmit = async (e) => { e.preventDefault(); await db.ajuste('centro', leer(e.target)); aviso('Datos guardados'); }; };
 
 async function crearExcel() {
   const T = {};
-  for (const t of ['pacientes', 'citas', 'atenciones', 'evaluaciones', 'pagos', 'cargos', 'gastos', 'paquetes']) T[t] = await db.todos(t);
+  for (const t of ['pacientes', 'citas', 'atenciones', 'evaluaciones', 'pagos', 'cargos', 'gastos', 'paquetes', 'recetas']) T[t] = await db.todos(t);
   const nom = Object.fromEntries(T.pacientes.map((p) => [p.id, p.nombre]));
   const si = (v) => (v ? 'Sí' : '');
   const S = (c) => c / 100;
@@ -1188,6 +1310,7 @@ async function crearExcel() {
     { nombre: 'Atenciones', filas: [['Fecha', 'Paciente', 'Servicio', 'Sesión', 'Refiere', 'Dolor (0-10)', 'Se observa', 'Valoración', 'Procedimiento', 'Indicaciones', 'Próximo control', 'Correcciones'], ...orden(T.atenciones).map((a) => [a.fecha, nom[a.pacienteId] || '', nombreServicio(a.servicioId), a.sesion || '', a.motivo || '', a.dolor ?? '', a.hallazgos || '', a.valoracion || '', a.procedimiento || '', a.indicaciones || '', a.proximoControl || '', (a.correcciones || []).map((c) => `${c.fecha}: ${c.texto}`).join(' | ')])] },
     { nombre: 'Evaluaciones', filas: [['Fecha', 'Paciente', 'Motivo', 'Desde cuándo', 'Cuándo molesta más', 'Atención previa', 'Qué espera', 'Dolor (0-10)', 'Riesgo pie diabético (IWGDF 2023)', 'Hallazgos del podograma', ...encLado('der.'), ...encLado('izq.'), 'Pisada', 'Biomecánica', 'Impresión y plan'],
       ...orden(T.evaluaciones).map((e) => [e.fecha, nom[e.pacienteId] || '', e.motivo || '', e.inicio || '', e.agravantes || '', e.previos || '', e.objetivo || '', e.dolor ?? '', e.riesgo != null ? RIESGOS[e.riesgo].nombre : '', (e.marcas || []).map((m, i) => `${i + 1}. ${hallazgo(m.tipo).nombre} (${m.pie === 'der' ? 'D' : 'I'}${m.zona ? ', ' + m.zona : ''})${m.nota ? ' ' + m.nota : ''}`).join('; '), ...lado(e.der), ...lado(e.izq), e.pisada || '', e.biomecanica || '', e.diagnostico || ''])] },
+    { nombre: 'Recetas', filas: [['Fecha', 'Paciente', 'Tipo', 'Medicamentos', 'Válida hasta', 'Indicaciones', 'Próximo control', 'Anulada'], ...orden(T.recetas).map((r) => [r.fecha, nom[r.pacienteId] || '', TIPO_RECETA[r.tipo], r.medicamentos.map((m) => [m.nombre, m.presentacion, m.via, m.posologia, m.duracion, m.cantidad].filter(Boolean).join(', ')).join('; '), r.vence || '', r.indicaciones || '', r.control || '', r.anulada ? `${r.anulada.fecha}: ${r.anulada.motivo}` : ''])] },
     { nombre: 'Pagos', filas: [['Fecha', 'Paciente', 'Concepto', 'Medio', 'Monto (S/)'], ...orden(T.pagos).map((p) => [p.fecha, nom[p.pacienteId] || '', p.concepto || '', p.medio || '', S(p.monto)])] },
     { nombre: 'Cargos', filas: [['Fecha', 'Paciente', 'Concepto', 'Monto (S/)'], ...orden(T.cargos).map((c) => [c.fecha, nom[c.pacienteId] || '', c.concepto || '', S(c.monto)])] },
     { nombre: 'Saldos', filas: [['Paciente', 'Cargos (S/)', 'Pagos (S/)', 'Debe (S/)'], ...T.pacientes.map((p) => { const c = T.cargos.filter((x) => x.pacienteId === p.id), g = T.pagos.filter((x) => x.pacienteId === p.id); return [p.nombre, S(c.reduce((s, x) => s + x.monto, 0)), S(g.reduce((s, x) => s + x.monto, 0)), S(saldo(c, g))]; }).filter((f) => f[1] || f[2])] },
