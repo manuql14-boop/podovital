@@ -1,5 +1,5 @@
 import * as db from './db.js';
-import { riesgoIWGDF, FUENTE_IWGDF, RIESGOS, cent, leerMonto, pendientes, existencias, nivelStock, entero, soles, saldo, hoy, sumarDias, sumarMeses, edad, enlaceWhatsApp, estadoPaquete, TIPOS_PRODUCTO, tipoProducto, porTipo, seCruzan, turnos, enHorario, horasLibres } from './logica.js';
+import { riesgoIWGDF, FUENTE_IWGDF, RIESGOS, cent, leerMonto, pendientes, existencias, nivelStock, entero, soles, saldo, hoy, sumarDias, sumarMeses, edad, enlaceWhatsApp, estadoPaquete, TIPOS_PRODUCTO, tipoProducto, porTipo, seCruzan, turnos, enHorario, horasLibres, costoDe, sinCobro } from './logica.js';
 import { HALLAZGOS, hallazgo, dibujar, puntoDelToque } from './podograma.js';
 import { libro } from './excel.js';
 import * as ia from './ia.js';
@@ -41,8 +41,10 @@ function hoja(titulo, cuerpo, { boton = 'Guardar', alAbrir, peligro } = {}) {
     document.body.classList.add('sin-scroll');
     const form = $('form', fondo);
     const cerrar = (v) => { fondo.remove(); if (!$('.fondo-hoja')) document.body.classList.remove('sin-scroll'); ok(v); };
-    $('.x', fondo).onclick = () => cerrar(null);
-    fondo.addEventListener('click', (e) => { if (e.target === fondo) cerrar(null); });
+    let escrito = false; if (boton) form.addEventListener('input', () => (escrito = true));
+    const salir = () => { if (!escrito || confirm('Aún no has guardado. ¿Salir y perder lo que escribiste?')) cerrar(null); };
+    $('.x', fondo).onclick = salir;
+    fondo.addEventListener('click', (e) => { if (e.target === fondo) salir(); });
     form.onsubmit = (e) => {
       e.preventDefault();
       const falta = $$('[required]', form).find((c) => !c.closest('[hidden]') && !c.value.trim());
@@ -515,6 +517,7 @@ PEST.resumen = async (p) => {
     <button class="btn ancho" id="imprimir">Imprimir o guardar la historia en PDF</button>`;
 };
 PEST.resumen.despues = (p) => {
+  botonesAtencion(p);
   $('#atender').onclick = () => formAtencion(p);
   $('#agendar').onclick = () => formCita({ pacienteId: p.id, fecha: hoy() });
   $('#editar').onclick = async () => { if (await formPaciente(p)) irA(); };
@@ -711,6 +714,9 @@ async function formEvaluacion(p) {
 }
 
 // ----- atenciones -----
+// Al editar se conserva lo que decía antes: es una historia clínica
+const CAMPOS_AT = { fecha: 'Fecha', servicioId: 'Servicio', motivo: 'Refiere', dolor: 'Dolor', hallazgos: 'Se observa', valoracion: 'Valoración', procedimiento: 'Procedimiento', indicaciones: 'Indicaciones', proximoControl: 'Próximo control', precio: 'Precio' };
+const cambios = (e) => Object.entries(e.antes).map(([k, v]) => [CAMPOS_AT[k], v === '' || v == null ? 'vacío' : k === 'servicioId' ? nombreServicio(v) || 'otro servicio' : k === 'precio' ? soles(v) : /^(fecha|proximoControl)$/.test(k) ? fechaCorta(v) : String(v)]);
 function tarjetaAtencion(a) {
   return `<article class="atencion">
     <header><b>${fechaCorta(a.fecha)}</b><span>${esc(nombreServicio(a.servicioId) || 'Atención')}${a.sesion ? ` · sesión ${a.sesion}` : ''}</span></header>
@@ -722,16 +728,33 @@ function tarjetaAtencion(a) {
     ${a.indicaciones ? `<p><b>Indicaciones:</b> ${esc(a.indicaciones)}</p>` : ''}
     ${a.proximoControl ? `<p><b>Próximo control:</b> ${fechaCorta(a.proximoControl)}</p>` : ''}
     ${(a.correcciones || []).map((c) => `<p class="correccion"><b>Corrección ${fechaCorta(c.fecha)}:</b> ${esc(c.texto)}</p>`).join('')}
-    <button class="enlace" data-corregir="${a.id}">Añadir corrección</button>
+    <div class="cobro-at" data-cobro-de="${a.id}"></div>
+    ${(a.ediciones || []).map((e) => `<details class="ediciones"><summary>Editada el ${fechaCorta(e.fecha)}</summary>${cambios(e).map(([k, v]) => `<p><b>${k}, antes:</b> ${esc(v)}</p>`).join('')}</details>`).join('')}
+    <div class="acciones-at"><button class="enlace" data-editar-at="${a.id}">${ic('firma')}Editar atención</button><button class="enlace" data-corregir="${a.id}">Añadir corrección</button></div>
   </article>`;
+}
+// Dice en cada atención si se cobró, y permite cobrarla
+async function pintarCobros(p) {
+  const [cargos, pagos] = await Promise.all([db.dePaciente('cargos', p.id), db.dePaciente('pagos', p.id)]), falta = Object.fromEntries(pendientes(cargos, pagos).map((c) => [c.id, c.falta]));
+  for (const z of $$('[data-cobro-de]')) {
+    const a = await db.uno('atenciones', z.dataset.cobroDe), c = costoDe(a, cargos);
+    z.innerHTML = a.sesion > 1 ? '<span class="alerta gris">Sesión del paquete</span>' : c ? (falta[c.id] ? `<span class="alerta ambar">Debe ${soles(falta[c.id])}</span><button class="btn primario chico">Cobrar</button>` : `<span class="alerta agua">Pagado, ${soles(c.monto)}</span>`)
+      : `<span class="alerta ${a.sinCosto ? 'gris' : 'rojo'}">${a.sinCosto ? 'Sin costo' : 'Falta anotar el cobro'}</span><button class="${a.sinCosto ? 'enlace' : 'btn primario chico'}">Registrar cobro</button>`;
+    $('button', z)?.addEventListener('click', () => (c ? cobrar(p.id) : cobrarAtencion(a.id)));
+  }
 }
 PEST.atenciones = async (p) => {
   const lista = (await db.dePaciente('atenciones', p.id)).sort((a, b) => b.fecha.localeCompare(a.fecha) || b.creado.localeCompare(a.creado));
   return `<button class="btn primario ancho" id="nuevaAt">Nueva atención</button>${lista.map(tarjetaAtencion).join('') || '<p class="vacio">Sin atenciones registradas.</p>'}
-    <p class="ayuda">Las atenciones no se borran: si algo quedó mal, añade una corrección.</p>`;
+    <p class="ayuda">Las atenciones no se borran. Si algo quedó mal, tócala en «Editar atención»: se guarda también lo que decía antes.</p>`;
 };
 PEST.atenciones.despues = (p) => {
   $('#nuevaAt').onclick = () => formAtencion(p);
+  botonesAtencion(p);
+};
+function botonesAtencion(p) {
+  pintarCobros(p);
+  $$('[data-editar-at]').forEach((b) => (b.onclick = () => editarAtencion(b.dataset.editarAt)));
   $$('[data-corregir]').forEach((b) => (b.onclick = async () => {
     const d = await hoja('Corrección', texto('texto', 'Qué se corrige y por qué', '', 'required'));
     if (!d) return;
@@ -740,7 +763,105 @@ PEST.atenciones.despues = (p) => {
     await db.guardar('atenciones', a);
     irA();
   }));
-};
+}
+
+// Bloque de cobro, igual al atender que al cobrar una atención ya guardada
+const bloqueCobro = (precio = '', como = 'todo') => `<div id="bloquePrecio">${entrada('precio', 'Precio (S/)', precio, 'inputmode="decimal" autocomplete="off"')}</div>
+    <div class="segmento dos">${[['todo', 'Pagó todo'], ['parte', 'Una parte'], ['no', 'Aún no paga']].map(([k, n]) => `<label><input type="radio" name="cobro" value="${k}" ${k === como ? 'checked' : ''}><span>${n}</span></label>`).join('')}</div>
+    <div class="fila2"><div id="montoPago" hidden>${entrada('pago', 'Cuánto pagó (S/)', '', 'inputmode="decimal" required')}</div><div id="medioPago">${campo('Medio', `<select name="medio">${opciones(MEDIOS)}</select>`)}</div></div>
+    <p class="recordatorio" id="notaCobro" role="status"></p>`;
+const pagoDe = (d) => (d.cobro === 'todo' ? cent(d.precio) : d.cobro === 'parte' ? cent(d.pago) : 0);
+function montarCobro(f) {
+  // En una sesión de paquete el costo ya está anotado: no hay un «todo» que cobrar
+  const [todo, , no] = $$('[name=cobro]', f);
+  const cobro = () => {
+    const enPaq = !!f.elements.paqueteId?.value, precio = enPaq ? 0 : cent(f.elements.precio.value);
+    if (enPaq !== todo.disabled) { todo.disabled = enPaq; todo.parentElement.hidden = enPaq; (enPaq ? no : todo).checked = true; }
+    const como = f.elements.cobro.value, pago = como === 'todo' ? precio : como === 'parte' ? cent(f.elements.pago.value) : 0, falta = !enPaq && !precio;
+    $('#bloquePrecio', f).hidden = enPaq; $('#montoPago', f).hidden = como !== 'parte'; $('#medioPago', f).hidden = como === 'no';
+    const entra = pago ? `Entra en Caja: ${soles(pago)}, ${f.elements.medio.value}.` : 'No entra nada en Caja.', nota = $('#notaCobro', f);
+    nota.classList.toggle('falta-precio', falta);
+    nota.textContent = enPaq ? `${entra} El costo del paquete ya está en Pagos.` : falta ? 'Falta el precio. Sin él no se anota el cobro.' : `${entra}${precio > pago ? ` Quedará debiendo ${soles(precio - pago)}.` : ''}`;
+  };
+  f.addEventListener('input', cobro); f.addEventListener('change', () => setTimeout(cobro));
+  return cobro;
+}
+// Devuelve true si se guardó algo: el costo y lo pagado quedan unidos a la atención
+async function guardarCobro(a, d, concepto) {
+  const base = { pacienteId: a.pacienteId, fecha: d.fecha, concepto, atencionId: a.id }, pago = pagoDe(d);
+  if (cent(d.precio) && !d.paqueteId && !(await esRepetido('cargos', { ...base, monto: cent(d.precio) }))) await db.guardar('cargos', { ...base, monto: cent(d.precio) });
+  if (!pago || await esRepetido('pagos', { ...base, monto: pago })) return 0;
+  await db.guardar('pagos', { ...base, monto: pago, medio: d.medio });
+  return pago;
+}
+const pagadoEn = async (a) => (await db.dePaciente('pagos', a.pacienteId)).filter((x) => !x.ventaId && (x.atencionId === a.id || (!x.atencionId && x.fecha === a.fecha))).reduce((t, x) => t + x.monto, 0);
+async function editarAtencion(id) {
+  const a = await db.uno('atenciones', id), p = await db.uno('pacientes', a.pacienteId);
+  const [cargos, pagos, atenciones] = await Promise.all(['cargos', 'pagos', 'atenciones'].map((t) => db.dePaciente(t, p.id)));
+  // Lo anotado antes de la versión 15 no está unido a la atención: solo se toma si ese día hubo una sola
+  const sola = atenciones.filter((x) => x.fecha === a.fecha).length === 1, c = a.paqueteId ? cargos.find((x) => x.atencionId === a.id) : cargos.find((x) => x.atencionId === a.id) || (sola ? costoDe(a, cargos) : undefined);
+  const suyos = pagos.filter((x) => !x.ventaId && x.fecha === a.fecha && (x.atencionId === a.id || (sola && !x.atencionId && c && x.concepto === c.concepto)));
+  const pagado = suyos.reduce((t, x) => t + x.monto, 0), ambiguo = !a.paqueteId && !c && costoDe(a, cargos), cobrarAqui = !a.paqueteId && !c && !ambiguo, ya = cobrarAqui ? await pagadoEn(a) : 0;
+  const d = await hoja('Editar atención', `<p class="paciente-fijo">${esc(p.nombre)}</p>
+    ${entrada('fecha', 'Fecha', a.fecha, 'type="date" required')}
+    ${a.paqueteId ? `<p class="detalle-cita">${esc(nombreServicio(a.servicioId) || 'Paquete')}, sesión ${a.sesion}</p>` : campo('Servicio', `<select name="servicioId">${opcionesServicio(a.servicioId, false)}${a.servicioId && !servicio(a.servicioId) ? `<option value="${esc(a.servicioId)}" selected>Servicio que ya no usas</option>` : ''}</select>`)}
+    ${texto('motivo', 'Qué refiere el paciente', a.motivo || '')}
+    ${escalaDolor(a.dolor)}
+    ${texto('hallazgos', 'Qué observas', a.hallazgos || '')}
+    ${texto('valoracion', 'Tu valoración', a.valoracion || '')}
+    ${texto('procedimiento', 'Procedimiento realizado', a.procedimiento || '')}
+    ${texto('indicaciones', 'Indicaciones al paciente', a.indicaciones || '')}
+    ${entrada('proximoControl', 'Próximo control', a.proximoControl || '', 'type="date"')}
+    <h3>Cobro</h3>
+    ${cobrarAqui ? `${ya ? `<p class="banda">Ya hay ${soles(ya)} pagados ese día. Deja «Aún no paga» si no pagó nada más.</p>` : ''}${bloqueCobro('', ya ? 'no' : 'todo')}`
+      : a.paqueteId || ambiguo ? '<p class="ayuda">El costo y los pagos se corrigen en la pestaña Pagos del paciente.</p>'
+      : `${entrada('precio', 'Precio (S/)', aSoles(c.monto), 'inputmode="decimal" autocomplete="off"')}<p class="recordatorio" id="notaEdicion" role="status"></p><p class="ayuda">Para corregir lo que pagó, entra en la pestaña Pagos.</p>`}`, {
+    alAbrir: (f) => {
+      if (cobrarAqui) montarCobro(f)();
+      const nota = $('#notaEdicion', f);
+      if (nota) { const ver = () => { const n = cent(f.elements.precio.value) - pagado; nota.textContent = `Pagado ese día: ${soles(pagado)}.${n > 0 ? ` Queda por pagar ${soles(n)}.` : n < 0 ? ` Pagó ${soles(-n)} de más.` : ''}`; }; f.addEventListener('input', ver); ver(); }
+      alValidar(f, () => {
+        const e = f.elements.precio; if (!e || cent(e.value)) return;
+        if (c) { e.focus(); return 'Escribe el precio. Para quitar el cobro, bórralo en Pagos'; }
+        if (e.value.trim() || f.elements.cobro.value === 'parte') { e.focus(); return 'Escribe el precio, por ejemplo 80'; }
+      });
+    },
+  });
+  if (!d) return;
+  const nuevo = { ...a }, antes = {};
+  for (const k of Object.keys(CAMPOS_AT)) if (k !== 'precio' && k in d && String(d[k] ?? '') !== String(a[k] ?? '')) { antes[k] = a[k] ?? ''; nuevo[k] = d[k]; }
+  const precio = c && 'precio' in d ? cent(d.precio) : 0;
+  if (precio && precio !== c.monto) antes.precio = c.monto;
+  if (Object.keys(antes).length) nuevo.ediciones = [...(a.ediciones || []), { fecha: hoy(), antes }];
+  if (cobrarAqui && cent(d.precio)) nuevo.sinCosto = false;
+  await db.guardar('atenciones', nuevo);
+  // el costo y lo que pagó ese día siguen a la atención
+  const concepto = antes.servicioId !== undefined && nombreServicio(nuevo.servicioId);
+  if (c) await db.guardar('cargos', { ...c, atencionId: a.id, fecha: c.fecha === a.fecha ? d.fecha : c.fecha, monto: precio || c.monto, concepto: concepto || c.concepto });
+  for (const x of suyos) await db.guardar('pagos', { ...x, atencionId: a.id, fecha: d.fecha, concepto: concepto && x.concepto === c?.concepto ? concepto : x.concepto });
+  if (a.sesion === 1 && d.fecha !== a.fecha) { const q = await db.uno('paquetes', a.paqueteId); if (q?.inicio === a.fecha) await db.guardar('paquetes', { ...q, inicio: d.fecha }); }
+  const pago = cobrarAqui && cent(d.precio) ? await guardarCobro(nuevo, d, nombreServicio(nuevo.servicioId) || 'Atención') : 0;
+  aviso(pago ? `Cambios guardados. En Caja: ${soles(pago)}` : 'Cambios guardados'); irA();
+}
+// Cobrar una atención que se guardó sin costo
+async function cobrarAtencion(id) {
+  const a = await db.uno('atenciones', id), p = await db.uno('pacientes', a.pacienteId), s = servicio(a.servicioId);
+  const ya = await pagadoEn(a);
+  const d = await hoja('Registrar cobro', `<p class="paciente-fijo">${esc(p.nombre)}</p><p class="detalle-cita">${esc(nombreServicio(a.servicioId) || 'Atención')}, ${fechaCorta(a.fecha)}</p>
+    ${ya ? `<p class="banda">Ya hay ${soles(ya)} pagados ese día. Pon el precio y deja «Aún no paga» si no pagó nada más.</p>` : ''}
+    ${bloqueCobro(aSoles(s?.precio), ya ? 'no' : 'todo')}
+    ${entrada('fecha', 'Fecha', a.fecha, 'type="date" required')}
+    <button type="button" class="enlace" id="gratis">Esta atención no tuvo costo</button>`, {
+    alAbrir: (f) => {
+      montarCobro(f)();
+      alValidar(f, () => !cent(f.elements.precio.value) && 'Escribe el precio, por ejemplo 80');
+      $('#gratis', f).onclick = async () => { a.sinCosto = true; await db.guardar('atenciones', a); f.cerrar(null); aviso('Marcada sin costo'); irA(); };
+    },
+  });
+  if (!d) return;
+  const pago = await guardarCobro(a, d, s?.nombre || 'Atención');
+  aviso(pago ? `Entró en Caja: ${soles(pago)}` : 'Costo anotado'); irA();
+}
 
 async function formAtencion(p, { cita } = {}) {
   if (!(p = await registrado(p))) return;
@@ -755,11 +876,11 @@ async function formAtencion(p, { cita } = {}) {
     ${activos.length ? campo('¿Es sesión de un paquete?', `<select name="paqueteId"><option value="">No, servicio suelto</option>${activos.map(({ q, e }) => `<option value="${q.id}" ${paqDeCita?.q.id === q.id ? 'selected' : ''}>${esc(q.nombre)} · sesión ${e.usadas + 1} de ${q.sesiones}</option>`).join('')}</select>`) : ''}
     <div id="bloqueServicio">${campo('Servicio', `<select name="servicioId">${opcionesServicio(paqDeCita ? '' : cita?.servicioId)}</select>`)}
       <p class="ayuda" id="notaPaquete" hidden>Es un servicio por paquete: se abrirá el paquete y esta será la sesión 1.</p>
-      ${entrada('precio', 'Precio (S/)', '', 'inputmode="decimal"')}</div>
+</div>
     <div class="caja-ia"><label class="campo"><span>Dictado rápido (opcional)</span><textarea name="_dictado" rows="3" placeholder="Toca el micrófono del teclado y cuenta la atención. La IA lo ordena en los campos de abajo."></textarea></label>
       <button type="button" class="btn ancho" id="ordenarIA">${ic('chispa')}Ordenar con IA</button></div>
     <h3>Evolución</h3>
-    ${ultima ? `<details class="plegable"><summary>Ver la visita anterior, ${fechaCorta(ultima.fecha)}</summary>${tarjetaAtencion(ultima).replace(/<button[\s\S]*?<\/button>/, '')}</details>` : ''}
+    ${ultima ? `<details class="plegable"><summary>Ver la visita anterior, ${fechaCorta(ultima.fecha)}</summary>${tarjetaAtencion(ultima).replace(/<button[\s\S]*?<\/button>/g, '')}</details>` : ''}
     ${texto('motivo', ultima ? 'Qué refiere y qué cambió desde la última visita' : 'Qué refiere el paciente', cita?.motivo || '')}
     ${escalaDolor()}
     ${texto('hallazgos', 'Qué observas hoy')}
@@ -768,9 +889,7 @@ async function formAtencion(p, { cita } = {}) {
     ${texto('indicaciones', 'Indicaciones al paciente')}
     ${entrada('proximoControl', 'Próximo control', '', 'type="date"')}
     <h3>Cobro</h3>
-    <div class="segmento dos">${[['todo', 'Pagó todo'], ['parte', 'Una parte'], ['no', 'Aún no paga']].map(([k, n]) => `<label><input type="radio" name="cobro" value="${k}" ${k === 'todo' ? 'checked' : ''}><span>${n}</span></label>`).join('')}</div>
-    <div class="fila2"><div id="montoPago" hidden>${entrada('pago', 'Cuánto pagó (S/)', '', 'inputmode="decimal" required')}</div><div id="medioPago">${campo('Medio', `<select name="medio">${opciones(MEDIOS)}</select>`)}</div></div>
-    <p class="recordatorio" id="notaCobro" role="status"></p>
+    ${bloqueCobro()}
   `, {
     alAbrir: (f) => {
       const ajustar = () => {
@@ -781,17 +900,13 @@ async function formAtencion(p, { cita } = {}) {
         if (s && !f.elements.precio.dataset.tocado) f.elements.precio.value = s.precio ? (s.precio / 100).toFixed(2) : '';
         if (s?.sesiones && s.intervaloDias && !f.elements.proximoControl.dataset.tocado) f.elements.proximoControl.value = sumarDias(f.elements.fecha.value, s.intervaloDias);
       };
-      // En una sesión de paquete el costo ya está anotado: no hay un «todo» que cobrar
-      const [todo, , no] = $$('[name=cobro]', f);
-      const cobro = () => {
-        const enPaq = !!f.elements.paqueteId?.value, precio = enPaq ? 0 : cent(f.elements.precio.value);
-        if (enPaq !== todo.disabled) { todo.disabled = enPaq; todo.parentElement.hidden = enPaq; (enPaq ? no : todo).checked = true; }
-        const como = f.elements.cobro.value, pago = como === 'todo' ? precio : como === 'parte' ? cent(f.elements.pago.value) : 0;
-        $('#montoPago', f).hidden = como !== 'parte'; $('#medioPago', f).hidden = como === 'no';
-        const entra = pago ? `Entra en Caja: ${soles(pago)}, ${f.elements.medio.value}.` : 'No entra nada en Caja.';
-        $('#notaCobro', f).textContent = enPaq ? `${entra} El costo del paquete ya está en Pagos.` : !precio && como !== 'parte' ? 'Falta el precio del servicio: así no se anota ningún cobro.' : `${entra}${precio > pago ? ` Quedará debiendo ${soles(precio - pago)}.` : ''}`;
-      };
-      f.addEventListener('input', cobro); f.addEventListener('change', () => setTimeout(cobro));
+      const cobro = montarCobro(f);
+      alValidar(f, () => {
+        if (f.elements.paqueteId?.value || cent(f.elements.precio.value)) return;
+        const e = f.elements.precio;
+        if (!e.value.trim() && f.elements.cobro.value !== 'parte' && confirm('No pusiste el precio, así que no se anotará ningún cobro. ¿Esta atención fue gratis?')) { return; }
+        e.focus(); return 'Escribe el precio, por ejemplo 80';
+      });
       f.elements.precio.oninput = () => (f.elements.precio.dataset.tocado = 1);
       f.elements.proximoControl.oninput = () => (f.elements.proximoControl.dataset.tocado = 1);
       f.elements.servicioId.onchange = ajustar;
@@ -813,14 +928,11 @@ async function formAtencion(p, { cita } = {}) {
     const q = await db.guardar('paquetes', { pacienteId: p.id, servicioId: s.id, nombre: s.nombre, sesiones: s.sesiones, intervaloDias: s.intervaloDias, inicio: d.fecha, precio: cent(d.precio), estado: s.sesiones === 1 ? 'terminado' : 'activo' });
     paqueteId = q.id; sesion = 1;
   }
-  const at = await db.guardar('atenciones', { pacienteId: p.id, fecha: d.fecha, servicioId, paqueteId, sesion, motivo: d.motivo, dolor: d.dolor ?? '', hallazgos: d.hallazgos, valoracion: d.valoracion, procedimiento: d.procedimiento, indicaciones: d.indicaciones, proximoControl: d.proximoControl, citaId: cita?.id });
-  const costo = { pacienteId: p.id, fecha: d.fecha, monto: cent(d.precio), concepto: s?.nombre || 'Atención', atencionId: at.id };
-  if (!d.paqueteId && costo.monto && !(await esRepetido('cargos', costo))) await db.guardar('cargos', costo);
-  const pago = { pacienteId: p.id, fecha: d.fecha, monto: d.cobro === 'todo' ? costo.monto : d.cobro === 'parte' ? cent(d.pago) : 0, medio: d.medio, concepto: s?.nombre || nombreServicio(servicioId) || 'Atención', atencionId: at.id };
-  if (pago.monto && !(await esRepetido('pagos', pago))) await db.guardar('pagos', pago);
+  const at = await db.guardar('atenciones', { pacienteId: p.id, fecha: d.fecha, servicioId, paqueteId, sesion, motivo: d.motivo, dolor: d.dolor ?? '', hallazgos: d.hallazgos, valoracion: d.valoracion, procedimiento: d.procedimiento, indicaciones: d.indicaciones, proximoControl: d.proximoControl, citaId: cita?.id, sinCosto: !d.paqueteId && !cent(d.precio) });
+  const pago = await guardarCobro(at, d, s?.nombre || nombreServicio(servicioId) || 'Atención');
   if (cita) { cita.estado = 'atendida'; await db.guardar('citas', cita); }
   pedirPersistencia();
-  aviso(pago.monto ? `Atención guardada. En Caja: ${soles(pago.monto)}` : 'Atención guardada, sin cobro en Caja');
+  aviso(pago ? `Atención guardada. En Caja: ${soles(pago)}` : 'Atención guardada, sin cobro en Caja');
   location.hash = `#/paciente/${p.id}/atenciones`;
   irA();
 }
@@ -1335,7 +1447,9 @@ async function imprimirDoc(d) {
 // ---------- caja ----------
 let periodoCaja = 'hoy';
 vistas.caja = async (q) => {
-  const [pagos, gastos, cargos, pacientes] = await Promise.all([db.todos('pagos'), db.todos('gastos'), db.todos('cargos'), db.todos('pacientes')]);
+  const [pagos, gastos, cargos, pacientes, atenciones] = await Promise.all(['pagos', 'gastos', 'cargos', 'pacientes', 'atenciones'].map((t) => db.todos(t)));
+  const olvidadas = sinCobro(atenciones.filter((a) => a.fecha >= sumarDias(hoy(), -30)), cargos).sort((a, b) => b.fecha.localeCompare(a.fecha));
+  const avisoOlvidadas = olvidadas.length ? `<section class="bloque"><header><h2>Falta anotar el cobro</h2></header><p class="ayuda">Se guardaron sin precio, por eso no están en Caja ni en Deudas.</p>${olvidadas.map((a) => `<button class="linea" data-olvidada="${a.id}"><div><b>${esc(pacientes.find((p) => p.id === a.pacienteId)?.nombre || 'Paciente')}</b><small>${esc(nombreServicio(a.servicioId) || 'Atención')}, ${fechaCorta(a.fecha)}</small></div><span class="alerta rojo">Registrar</span></button>`).join('')}</section>` : '';
   const porId = Object.fromEntries(pacientes.map((p) => [p.id, p]));
   const f = hoy();
   const enPeriodo = (x) => (periodoCaja === 'hoy' ? x.fecha === f : x.fecha.slice(0, 7) === f.slice(0, 7));
@@ -1355,6 +1469,7 @@ vistas.caja = async (q) => {
     <div class="neto"><p>${verDeudas ? 'Te deben' : periodoCaja === 'hoy' ? 'Quedó hoy en caja' : 'Quedó este mes en caja'}</p><b class="${grande.length > 9 ? 'largo' : ''}">${grande}</b>${verDeudas ? `<p>${deudas.length} paciente${deudas.length === 1 ? '' : 's'}</p>` : `<p>Entró ${soles(tIng)} y salió ${soles(tGas)}</p>`}</div>
     ${verDeudas || !dias.some(([, v]) => v) ? '' : `<div class="dias7" role="img" aria-label="Cobrado en los últimos 7 días: ${dias.map(([d, v]) => `${DIAS[aFecha(d).getDay()]} ${soles(v)}`).join(', ')}">${dias.map(([d, v]) => `<div class="${d === f ? 'hoy' : ''}"><i style="height:${Math.round((v / tope) * 82)}px"></i>${DIAS[aFecha(d).getDay()].slice(0, 3)}</div>`).join('')}</div>`}
     </section>
+    ${avisoOlvidadas}
     ${verDeudas ? `<section class="bloque"><header><h2>Pacientes que deben</h2></header>
       ${deudas.map(({ p, s }) => `<a class="linea" href="#/paciente/${p.id}/cuenta"><div><b>${esc(p.nombre)}</b><small>${esc(p.celular || '')}</small></div><span class="monto-debe">${soles(s)}</span></a>`).join('') || '<p class="vacio">Nadie debe.</p>'}</section>` : `
     <div class="acciones-rapidas"><button class="btn primario" id="cobrarCaja">Cobrar</button><button class="btn" id="gasto">Gasto</button><button class="btn" id="venderCaja">Vender</button></div>
@@ -1368,6 +1483,7 @@ vistas.caja.despues = () => {
   $$('[data-per]').forEach((b) => (b.onclick = () => { periodoCaja = b.dataset.per; location.hash = '#/caja'; irA(); }));
   $('#cobrarCaja')?.addEventListener('click', () => cobrar());
   $('#gasto')?.addEventListener('click', () => formGasto());
+  $$('[data-olvidada]').forEach((b) => (b.onclick = () => cobrarAtencion(b.dataset.olvidada)));
   $$('[data-cobrar]').forEach((b) => (b.onclick = () => cobrar(b.dataset.cobrar)));
   $('#venderCaja')?.addEventListener('click', () => vender());
   $$('[data-mov]').forEach((b) => (b.onclick = () => formMovimiento(b.dataset.mov)));
@@ -1535,7 +1651,7 @@ async function borrarVenta(ventaId) {
 }
 
 // ---------- más ----------
-const VERSION_APP = '14'; // igual que el número de VERSION en sw.js
+const VERSION_APP = '15'; // igual que el número de VERSION en sw.js
 let eventoInstalar = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); eventoInstalar = e; });
 vistas.mas = async () => {
@@ -1650,7 +1766,7 @@ async function crearExcel() {
     { nombre: 'Pacientes', filas: [['Nombre', 'DNI', 'Celular', 'Nacimiento', 'Edad', 'Sexo', 'Dirección', 'Ocupación', 'Calzado', 'Actividad física', 'Diabetes', 'Tipo diabetes', 'Hipertensión', 'Anticoagulantes', 'Circulatorio', 'Alergias', 'Medicación', 'Otros antecedentes', 'Nota', 'Registrado'],
       ...T.pacientes.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')).map((p) => { const a = p.antecedentes || {}; return [p.nombre, p.dni || '', p.celular || '', p.nacimiento || '', edad(p.nacimiento) ?? '', p.sexo || '', p.direccion || '', p.ocupacion || '', p.calzado || '', p.deporte || '', si(a.diabetes), a.tipoDiabetes || '', si(a.hta), si(a.anticoagulantes), si(a.circulacion), a.alergias || '', a.medicacion || '', a.otros || '', p.nota || '', (p.creado || '').slice(0, 10)]; })] },
     { nombre: 'Citas', filas: [['Fecha', 'Hora', 'Paciente', 'Servicio', 'Motivo', 'Estado', 'Recordatorio enviado'], ...orden(T.citas).map((c) => [c.fecha, c.hora, nom[c.pacienteId] || '', nombreServicio(c.servicioId), c.motivo || '', ESTADOS[c.estado] || c.estado, c.avisado ? 'Sí' : ''])] },
-    { nombre: 'Atenciones', filas: [['Fecha', 'Paciente', 'Servicio', 'Sesión', 'Refiere', 'Dolor (0-10)', 'Se observa', 'Valoración', 'Procedimiento', 'Indicaciones', 'Próximo control', 'Correcciones'], ...orden(T.atenciones).map((a) => [a.fecha, nom[a.pacienteId] || '', nombreServicio(a.servicioId), a.sesion || '', a.motivo || '', a.dolor ?? '', a.hallazgos || '', a.valoracion || '', a.procedimiento || '', a.indicaciones || '', a.proximoControl || '', (a.correcciones || []).map((c) => `${c.fecha}: ${c.texto}`).join(' | ')])] },
+    { nombre: 'Atenciones', filas: [['Fecha', 'Paciente', 'Servicio', 'Sesión', 'Refiere', 'Dolor (0-10)', 'Se observa', 'Valoración', 'Procedimiento', 'Indicaciones', 'Próximo control', 'Correcciones', 'Texto anterior a una edición'], ...orden(T.atenciones).map((a) => [a.fecha, nom[a.pacienteId] || '', nombreServicio(a.servicioId), a.sesion || '', a.motivo || '', a.dolor ?? '', a.hallazgos || '', a.valoracion || '', a.procedimiento || '', a.indicaciones || '', a.proximoControl || '', (a.correcciones || []).map((c) => `${c.fecha}: ${c.texto}`).join(' | '), (a.ediciones || []).map((e) => `${e.fecha}: ${cambios(e).map(([k, v]) => `${k}: ${v}`).join('; ')}`).join(' | ')])] },
     { nombre: 'Evaluaciones', filas: [['Fecha', 'Paciente', 'Motivo', 'Desde cuándo', 'Cuándo molesta más', 'Atención previa', 'Qué espera', 'Dolor (0-10)', 'Riesgo pie diabético (IWGDF 2023)', 'Hallazgos del podograma', ...encLado('der.'), ...encLado('izq.'), 'Pisada', 'Biomecánica', 'Impresión y plan'],
       ...orden(T.evaluaciones).map((e) => [e.fecha, nom[e.pacienteId] || '', e.motivo || '', e.inicio || '', e.agravantes || '', e.previos || '', e.objetivo || '', e.dolor ?? '', e.riesgo != null ? RIESGOS[e.riesgo].nombre : '', (e.marcas || []).map((m, i) => `${i + 1}. ${hallazgo(m.tipo).nombre} (${m.pie === 'der' ? 'D' : 'I'}${m.zona ? ', ' + m.zona : ''})${m.nota ? ' ' + m.nota : ''}`).join('; '), ...lado(e.der), ...lado(e.izq), e.pisada || '', e.biomecanica || '', e.diagnostico || ''])] },
     { nombre: 'Recetas', filas: [['Fecha', 'Paciente', 'Tipo', 'Medicamentos', 'Válida hasta', 'Indicaciones', 'Próximo control', 'Anulada'], ...orden(T.recetas).map((r) => [r.fecha, nom[r.pacienteId] || '', TIPO_RECETA[r.tipo], r.medicamentos.map((m) => [m.nombre, m.presentacion, m.via, m.posologia, m.duracion, m.cantidad].filter(Boolean).join(', ')).join('; '), r.vence || '', r.indicaciones || '', r.control || '', r.anulada ? `${r.anulada.fecha}: ${r.anulada.motivo}` : ''])] },

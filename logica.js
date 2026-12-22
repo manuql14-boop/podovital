@@ -35,13 +35,17 @@ export const existencias = (movs) => movs.reduce((o, m) => { o[m.productoId] = (
 export const nivelStock = (hay, minimo = 2) => (hay <= 0 ? 'agotado' : hay <= minimo ? 'poco' : 'bien');
 export const entero = (v) => (/^\d{1,6}$/.test(String(v ?? '').trim()) ? Number(v) : null);
 
-// Reparte lo pagado entre los costos, del más antiguo al más nuevo. Devuelve los que faltan cobrar.
+// Reparte lo pagado entre los costos: cada pago cubre primero su atención y lo que sobra, lo más antiguo. Devuelve los que faltan cobrar.
 export function pendientes(cargos, pagos) {
-  let pagado = pagos.reduce((s, p) => s + (p.monto || 0), 0);
-  return [...cargos].sort((a, b) => a.fecha.localeCompare(b.fecha) || (a.creado || '').localeCompare(b.creado || '')).map((c) => {
-    const cubre = Math.min(pagado, c.monto || 0); pagado -= cubre;
-    return { ...c, falta: (c.monto || 0) - cubre };
-  }).filter((c) => c.falta > 0);
+  const l = [...cargos].sort((a, b) => a.fecha.localeCompare(b.fecha) || (a.creado || '').localeCompare(b.creado || '')).map((c) => ({ ...c, falta: c.monto || 0 }));
+  const cubrir = (c, m) => { const x = Math.min(m, c.falta); c.falta -= x; return m - x; };
+  let sobra = 0;
+  for (const p of pagos) {
+    const suyo = l.find((c) => (p.atencionId && c.atencionId === p.atencionId) || (p.ventaId && c.ventaId === p.ventaId));
+    sobra += suyo ? cubrir(suyo, p.monto || 0) : p.monto || 0;
+  }
+  for (const c of l) sobra = cubrir(c, sobra);
+  return l.filter((c) => c.falta > 0);
 }
 
 export function saldo(cargos, pagos) {
@@ -123,3 +127,9 @@ export function horasLibres(ts, citas, duracion = 30, desde = '00:00', paso = 30
   }
   return r;
 }
+
+// ----- cobro de cada atención -----
+// Costo anotado de una atención: el que nació con ella o uno puesto a mano ese mismo día
+export const costoDe = (a, cargos) => cargos.find((c) => c.atencionId === a.id) || cargos.find((c) => c.pacienteId === a.pacienteId && !c.atencionId && !c.ventaId && c.fecha === a.fecha);
+// Atenciones que quedaron sin cobro anotado. Las sesiones siguientes de un paquete ya están pagadas en él
+export const sinCobro = (atenciones, cargos) => atenciones.filter((a) => !a.sinCosto && !(a.sesion > 1) && !costoDe(a, cargos));

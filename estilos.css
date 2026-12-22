@@ -405,3 +405,9 @@ ol { padding-left: 20px; } ol li { margin: 6px 0; }
 .hora-libre[aria-pressed=true] { background: var(--tinta); color: #fff; }
 .sin-firma { background: var(--rojo-claro); color: var(--rojo); border-radius: 20px; padding: 15px 16px 9px; margin: 0 0 14px; } .sin-firma p { margin: 3px 0 10px; color: var(--tinta); font-size: .95rem; }
 .hoja .cuerpo .sin-firma .btn { background: var(--tinta); color: #fff; }
+.cobro-at { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 11px; } .cobro-at:empty { display: none; }
+.bloque .atencion .cobro-at .btn.primario { background: var(--marca); }
+.recordatorio.falta-precio { background: var(--rojo-claro); color: var(--rojo); font-weight: 600; }
+.acciones-at { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 16px; } .acciones-at svg { width: 18px; height: 18px; }
+.ediciones { margin-top: 8px; color: var(--gris); font-size: .92rem; } .ediciones summary { min-height: 40px; display: flex; align-items: center; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; } .ediciones p { margin: 0 0 6px; white-space: pre-line; }
+.atencion header b { white-space: nowrap; } .atencion header span { text-align: right; }
