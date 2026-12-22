@@ -411,3 +411,7 @@ ol { padding-left: 20px; } ol li { margin: 6px 0; }
 .acciones-at { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 16px; } .acciones-at svg { width: 18px; height: 18px; }
 .ediciones { margin-top: 8px; color: var(--gris); font-size: .92rem; } .ediciones summary { min-height: 40px; display: flex; align-items: center; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; } .ediciones p { margin: 0 0 6px; white-space: pre-line; }
 .atencion header b { white-space: nowrap; } .atencion header span { text-align: right; }
+.opciones-med { display: grid; gap: 7px; margin-bottom: 12px; } .opciones-med label { cursor: pointer; } .opciones-med input { position: absolute; opacity: 0; }
+.opciones-med span { display: block; background: var(--relleno); border-radius: 14px; padding: 12px 15px; font-weight: 700; } .opciones-med small { display: block; font-weight: 500; color: var(--gris); }
+.opciones-med input:checked + span { background: var(--tinta); color: #fff; } .opciones-med input:focus-visible + span { outline: 3px solid var(--marca-osc); } .opciones-med input:disabled + span { color: var(--gris); font-weight: 600; }
+.hoja small.falta { display: block; margin: 0 0 10px; }

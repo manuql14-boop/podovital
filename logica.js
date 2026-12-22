@@ -140,3 +140,39 @@ export function fechaCobro(p) {
   const anotado = p.creado ? hoy(new Date(p.creado)) : '';
   return anotado && p.fecha > anotado ? anotado : p.fecha;
 }
+
+// ----- recetas rápidas -----
+// La app solo multiplica lo que el profesional escribió en su plantilla: no trae dosis propias.
+export const listaAdulto = (m) => !!(m.mg > 0 && m.cada > 0);
+export const listaNino = (m) => !!(m.mgkg > 0 && m.cadaNino > 0 && m.maxDia > 0);
+export function medAdulto(m, dias) {
+  const tomas = 24 / m.cada, dolor = m.grupo === 'dolor', n = dolor ? m.dias : dias;
+  return { nombre: m.nombre, presentacion: `${m.forma === 'cápsula' ? 'Cápsulas' : 'Tabletas'} de ${m.mg} mg`, via: 'Oral', posologia: `1 ${m.forma} cada ${m.cada} horas${dolor ? ', solo si hay dolor' : ''}`, duracion: n ? `${dolor ? 'Máximo ' : ''}${n} ${n === 1 ? 'día' : 'días'}` : '', cantidad: n ? `${Math.ceil(tomas * n)} ${m.forma}s` : '' };
+}
+// Por toma y siempre hacia abajo, sin pasar el máximo diario de la plantilla
+export function dosisNino(m, peso) {
+  const dia = Math.min(peso * m.mgkg, m.maxDia), exacta = dia / (24 / m.cadaNino), conc = m.mg5ml > 0 ? m.mg5ml / 5 : 0;
+  const ml = conc ? Math.floor(exacta / conc * 10 + 1e-6) / 10 : 0;
+  return { mg: ml ? Math.round(ml * conc * 10) / 10 : Math.floor(exacta + 1e-6), ml, tope: peso * m.mgkg > m.maxDia };
+}
+export function medNino(m, peso, dias) {
+  const d = dosisNino(m, peso), dolor = m.grupo === 'dolor', n = dolor ? m.dias : dias;
+  return { nombre: m.nombre, presentacion: m.mg5ml > 0 ? `Suspensión de ${m.mg5ml} mg en 5 ml` : '', via: 'Oral', posologia: `${d.ml ? `${d.ml} ml (${d.mg} mg)` : `${d.mg} mg`} cada ${m.cadaNino} horas${dolor ? ', solo si hay dolor' : ''}`, duracion: n ? `${dolor ? 'Máximo ' : ''}${n} ${n === 1 ? 'día' : 'días'}` : '', cantidad: d.ml && n ? `${Math.ceil(d.ml * (24 / m.cadaNino) * n)} ml` : '' };
+}
+const plano = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+// Lo anotado en la ficha que choca con un medicamento; no reemplaza preguntar al paciente
+export function avisosMed(nombre, a = {}) {
+  const n = plano(nombre), ficha = plano(`${a.alergias || ''} ${a.otros || ''}`), r = [];
+  if (n.length > 4 && ficha.includes(n.slice(0, 5))) r.push('anotado en su ficha como alergia o que le hace daño');
+  if (/^cef/.test(n) && /penicil|amoxi|ampicil|cefa/.test(ficha) && !r.length) r.push('alergia anotada a un antibiótico parecido');
+  if (/naprox|ibupro|diclof|ketor|melox/.test(n)) {
+    if (/aine|aspirin|ibupro|diclof|naprox|ketor/.test(ficha) && !r.length) r.push('alergia anotada a un antiinflamatorio');
+    if (/ulcera|gastritis|renal|rinon|embaraz|gestante/.test(ficha)) r.push('úlcera, riñón o embarazo en su ficha');
+    if (a.anticoagulantes) r.push('toma anticoagulantes: riesgo de sangrado');
+    if (a.hta) r.push('tiene hipertensión');
+  }
+  return r;
+}
+export const dosAntibioticos = (meds) => meds.some((m) => /clindamic/.test(plano(m.nombre))) && meds.some((m) => /cefal/.test(plano(m.nombre)));
+// 1100 mg al día: máximo de mantenimiento de la ficha del naproxeno sódico (DailyMed)
+export const excedeNaproxeno = (m) => /naproxeno/.test(plano(m.nombre)) && m.mg > 0 && m.cada > 0 && m.mg * 24 / m.cada > 1100;

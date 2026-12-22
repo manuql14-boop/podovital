@@ -1,5 +1,5 @@
 import * as db from './db.js';
-import { riesgoIWGDF, FUENTE_IWGDF, RIESGOS, cent, leerMonto, pendientes, existencias, nivelStock, entero, soles, saldo, hoy, sumarDias, sumarMeses, edad, enlaceWhatsApp, estadoPaquete, TIPOS_PRODUCTO, tipoProducto, porTipo, seCruzan, turnos, enHorario, horasLibres, costoDe, sinCobro, fechaCobro } from './logica.js';
+import { riesgoIWGDF, FUENTE_IWGDF, RIESGOS, cent, leerMonto, pendientes, existencias, nivelStock, entero, soles, saldo, hoy, sumarDias, sumarMeses, edad, enlaceWhatsApp, estadoPaquete, TIPOS_PRODUCTO, tipoProducto, porTipo, seCruzan, turnos, enHorario, horasLibres, costoDe, sinCobro, fechaCobro, listaAdulto, listaNino, medAdulto, medNino, dosisNino, avisosMed, dosAntibioticos, excedeNaproxeno } from './logica.js';
 import { HALLAZGOS, hallazgo, dibujar, puntoDelToque } from './podograma.js';
 import { libro } from './excel.js';
 import * as ia from './ia.js';
@@ -199,7 +199,7 @@ async function formPaciente(p = {}) {
     ${marca('hta', 'Hipertensión', a.hta)}
     ${marca('anticoagulantes', 'Toma anticoagulantes', a.anticoagulantes)}
     ${marca('circulacion', 'Problema circulatorio / várices', a.circulacion)}
-    ${entrada('alergias', 'Alergias', a.alergias, 'placeholder="Ninguna conocida"')}
+    ${entrada('alergias', 'Alergias y medicamentos que le hacen daño', a.alergias, 'placeholder="Ninguna conocida"')}
     ${texto('medicacion', 'Medicación actual', a.medicacion)}
     ${texto('otros', 'Otros antecedentes (cirugías, enfermedades)', a.otros)}
     ${texto('nota', 'Nota interna (no clínica)', p.nota)}
@@ -1082,7 +1082,7 @@ const TIPO_RECETA = { receta: 'Receta', indicaciones: 'Indicaciones de cuidado' 
 const CAMPOS_MED = [['nombre', 'Medicamento (nombre genérico)'], ['presentacion', 'Concentración y forma'], ['posologia', 'Dosis y cada cuánto'], ['duracion', 'Por cuánto tiempo']];
 PEST.recetas = async (p) => {
   const l = (await db.dePaciente('recetas', p.id)).sort((a, b) => b.creado.localeCompare(a.creado));
-  return `<button class="btn primario ancho" id="nuevaReceta">${ic('mas')}Nueva receta o indicaciones</button>
+  return `<div class="acciones-rapidas"><button class="btn primario" id="recetaRapida">${ic('chispa')}Receta rápida</button><button class="btn" id="nuevaReceta">${ic('mas')}En blanco</button></div>
     ${l.map((r) => `<article class="bloque ${r.anulada ? 'anulada' : ''}"><header><h2>${TIPO_RECETA[r.tipo]}</h2><small>${fechaCorta(r.fecha)}</small></header>
       ${r.anulada ? `<p class="correccion"><b>Anulada el ${fechaCorta(r.anulada.fecha)}.</b> ${esc(r.anulada.motivo)}</p>` : ''}
       ${(r.medicamentos || []).map((m, i) => `<p><b>${i + 1}. ${esc(m.nombre)}</b>, ${esc(m.presentacion)}<br><small>${esc([m.posologia, m.duracion].filter(Boolean).join('. '))}</small></p>`).join('')}
@@ -1092,6 +1092,7 @@ PEST.recetas = async (p) => {
 };
 PEST.recetas.despues = (p) => {
   $('#nuevaReceta').onclick = () => formReceta(p);
+  $('#recetaRapida').onclick = () => recetaRapida(p);
   $$('[data-enviar-receta]').forEach((b) => (b.onclick = async () => entregarReceta(await db.uno('recetas', b.dataset.enviarReceta))));
   $$('[data-copiar-receta]').forEach((b) => (b.onclick = async () => formReceta(p, await db.uno('recetas', b.dataset.copiarReceta))));
   $$('[data-anular]').forEach((b) => (b.onclick = async () => {
@@ -1103,6 +1104,138 @@ PEST.recetas.despues = (p) => {
   }));
 };
 const sinTildes = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+// ----- recetas rápidas: plantillas del profesional -----
+// Lo que el usuario no confirmó queda vacío (null) y la app pide completarlo antes de usarlo
+const MEDS_INICIALES = () => [
+  { nombre: 'Clindamicina', grupo: 'antibiotico', forma: 'cápsula', mg: 300, cada: 8 },
+  { nombre: 'Cefalexina', grupo: 'antibiotico', forma: 'cápsula', mg: null, cada: 8 },
+  { nombre: 'Naproxeno sódico', grupo: 'dolor', forma: 'tableta', mg: 550, cada: null, dias: null }];
+const CUIDADO_3 = 'Durante 3 días no comer ají, chancho, cítricos ni pescado.';
+const PLANTILLAS = () => [['encarnada', 'Uña encarnada'], ['cirugia', 'Otro procedimiento quirúrgico']].map(([id, nombre]) => ({ id, nombre, meds: MEDS_INICIALES(), indicaciones: `${CUIDADO_3}\nDurante 3 días no fumar ni beber alcohol.`, indicacionesNino: CUIDADO_3, validez: null }));
+const plantillas = async () => (await db.ajuste('plantillasReceta')) || PLANTILLAS();
+const faltaMed = (m) => [!m.mg && 'los mg', !m.cada && 'cada cuántas horas', m.grupo === 'dolor' && !m.dias && 'el máximo de días'].filter(Boolean);
+const faltaPlantilla = (t) => t.meds.filter((m) => faltaMed(m).length && !listaNino(m)).map((m) => `${m.nombre}: ${faltaMed(m).join(', ')}`);
+vistas.plantillas = async () => `${portada('#/mas', 'Más', 'Recetas rápidas')}
+  <p class="ayuda">Tus recetas de siempre, listas para usar. La app solo copia lo que tú escribes aquí y en los niños lo multiplica por el peso. Un médico debería aprobarlas antes de usarlas.</p>
+  <button class="btn primario ancho" id="nuevaPlantilla">${ic('mas')}Añadir receta rápida</button>
+  <div class="lista">${(await plantillas()).map((t) => `<button class="linea" data-plantilla="${esc(t.id)}"><div><b>${esc(t.nombre)}</b><small>${esc(t.meds.map((m) => m.nombre).join(', ') || 'Solo indicaciones')}</small>${faltaPlantilla(t).map((x) => `<small class="falta">Falta en ${esc(x)}</small>`).join('')}</div></button>`).join('')}</div>`;
+vistas.plantillas.despues = async () => {
+  const l = await plantillas();
+  $('#nuevaPlantilla').onclick = async () => { if (await formPlantilla({ meds: [], indicaciones: '', indicacionesNino: '' })) irA(); };
+  $$('[data-plantilla]').forEach((b) => (b.onclick = async () => { if (await formPlantilla(l.find((t) => t.id === b.dataset.plantilla))) irA(); }));
+};
+async function formPlantilla(t) {
+  let meds = structuredClone(t.meds);
+  const NUM = ['mg', 'cada', 'dias', 'mgkg', 'cadaNino', 'mg5ml', 'maxDia'];
+  const num = (i, k, n, m) => entrada(`t${i}_${k}`, n, m[k] ?? '', 'inputmode="decimal" autocomplete="off"');
+  const pinta = () => meds.map((m, i) => `<fieldset class="lado med"><legend>Medicamento ${i + 1}</legend>
+    ${entrada(`t${i}_nombre`, 'Nombre genérico', m.nombre, 'required autocomplete="off"')}
+    <div class="fila2">${campo('Para', `<select name="t${i}_grupo">${opciones([['antibiotico', 'Infección (se elige uno)'], ['dolor', 'Dolor']], m.grupo)}</select>`)}${campo('Forma', `<select name="t${i}_forma">${opciones([['cápsula', 'Cápsula'], ['tableta', 'Tableta']], m.forma)}</select>`)}</div>
+    <h3>Adulto</h3><div class="fila2">${num(i, 'mg', 'mg de cada una', m)}${num(i, 'cada', 'Cada cuántas horas', m)}</div>
+    <div data-dias="${i}" ${m.grupo === 'dolor' ? '' : 'hidden'}>${num(i, 'dias', 'Máximo de días', m)}</div>
+    <details class="plegable" ${m.mgkg ? 'open' : ''}><summary>Dosis para niños, por peso</summary>
+      <div class="fila2">${num(i, 'mgkg', 'mg por kilo al día', m)}${num(i, 'cadaNino', 'Cada cuántas horas', m)}</div>
+      <div class="fila2">${num(i, 'maxDia', 'Máximo mg al día', m)}${num(i, 'mg5ml', 'Jarabe: mg en 5 ml', m)}</div></details>
+    <button type="button" class="enlace peligro-texto" data-quitar-t="${i}">Quitar</button></fieldset>`).join('');
+  const d = await hoja(t.id ? 'Receta rápida' : 'Nueva receta rápida', `${entrada('nombre', 'Nombre', t.nombre, 'required placeholder="Ej.: Uña encarnada"')}
+    <div id="medsT"></div><button type="button" class="enlace" id="otroT">${ic('mas')}Añadir medicamento</button>
+    ${texto('indicaciones', 'Indicaciones para adultos', t.indicaciones, 'rows="4"')}${texto('indicacionesNino', 'Indicaciones para niños', t.indicacionesNino, 'rows="4"')}
+    ${entrada('validez', 'La receta vale por cuántos días (opcional)', t.validez ?? '', 'inputmode="decimal"')}
+    ${t.id ? '<button type="button" class="enlace peligro-texto" id="borrarT">Borrar esta receta rápida</button>' : ''}`, {
+    alAbrir: (f) => {
+      const v = (i, k) => f.elements[`t${i}_${k}`].value.trim();
+      const tomar = () => { meds = meds.map((_, i) => ({ nombre: v(i, 'nombre'), grupo: v(i, 'grupo'), forma: v(i, 'forma'), ...Object.fromEntries(NUM.map((k) => [k, cent(v(i, k)) / 100 || null])) })); };
+      const ver = () => {
+        $('#medsT', f).innerHTML = pinta();
+        $$('[data-quitar-t]', f).forEach((b) => (b.onclick = () => { tomar(); meds.splice(+b.dataset.quitarT, 1); ver(); }));
+        meds.forEach((_, i) => (f.elements[`t${i}_grupo`].onchange = (e) => ($(`[data-dias="${i}"]`, f).hidden = e.target.value !== 'dolor')));
+      };
+      ver();
+      $('#otroT', f).onclick = () => { tomar(); meds.push({ grupo: 'antibiotico', forma: 'tableta' }); ver(); };
+      $('#borrarT', f)?.addEventListener('click', async () => { if (!confirm(`¿Borrar «${t.nombre}»? Las recetas ya hechas no cambian.`)) return; await db.ajuste('plantillasReceta', (await plantillas()).filter((x) => x.id !== t.id)); f.cerrar(null); irA(); });
+      f.addEventListener('submit', (e) => {
+        const parar = (x) => { e.preventDefault(); e.stopImmediatePropagation(); aviso(x); };
+        if ($$('[inputmode=decimal]', f).some((c) => c.value.trim() && !(leerMonto(c.value) > 0))) return parar('Escribe solo números, por ejemplo 8 o 12.5');
+        tomar();
+        for (const m of meds) {
+          if ([m.cada, m.cadaNino].some((h) => h && ![4, 6, 8, 12, 24].includes(h))) return parar(`${m.nombre}: usa 4, 6, 8, 12 o 24 horas`);
+          if (excedeNaproxeno(m)) return parar(`${m.nombre}: son ${m.mg * 24 / m.cada} mg al día y el máximo de la ficha es 1100`);
+          if ([m.mgkg, m.cadaNino, m.mg5ml, m.maxDia].some(Boolean) && !listaNino(m)) return parar(`${m.nombre}: en niños completa mg por kilo, horas y máximo al día`);
+        }
+      }, { capture: true });
+    },
+  });
+  if (!d) return;
+  const l = await plantillas(), x = { id: t.id || 'p' + Date.now(), nombre: d.nombre, meds, indicaciones: d.indicaciones, indicacionesNino: d.indicacionesNino, validez: Math.round(cent(d.validez) / 100) || null };
+  // el mismo medicamento en otra plantilla: completa solo lo que allí está vacío
+  let otras = 0;
+  const llena = (y) => ({ ...y, meds: y.meds.map((m) => {
+    const o = meds.find((z) => sinTildes(z.nombre) === sinTildes(m.nombre) && z.forma === m.forma && z.grupo === m.grupo), n = { ...m };
+    if (!o) return m;
+    const pon = (ks) => { if (ks.some((k) => o[k] && !m[k])) { for (const k of ks) n[k] ||= o[k]; otras++; } };
+    if (faltaMed(m).length) pon(['mg', 'cada', 'dias']);
+    if (!m.mgkg) pon(['mgkg', 'cadaNino', 'maxDia', 'mg5ml']);
+    return excedeNaproxeno(n) ? m : n;
+  }) });
+  await db.ajuste('plantillasReceta', t.id ? l.map((y) => (y.id === t.id ? x : llena(y))) : [...l.map(llena), x]);
+  aviso(otras ? 'Guardada. También completé tus otras recetas rápidas' : 'Guardada'); return x;
+}
+async function recetaRapida(p) {
+  if (!(p = await registrado(p))) return;
+  const l = await plantillas(), a = p.antecedentes || {}, anios = edad(p.nacimiento), chico = anios != null && anios < 18;
+  if (!l.length) { location.hash = '#/plantillas'; return; }
+  const radio = (n, v, t, si, mal) => `<label><input type="radio" name="${n}" value="${esc(v)}" ${si ? 'checked' : ''} ${mal ? 'disabled' : ''}><span>${t}</span></label>`;
+  let base;
+  const d = await hoja('Receta rápida', `<p class="paciente-fijo">${esc(p.nombre)}</p>
+    ${campo('Para qué', `<select name="plantilla">${opciones(l.map((t) => [t.id, t.nombre]))}</select>`)}
+    <div class="segmento dos">${radio('quien', 'adulto', 'Adulto', anios != null && !chico)}${radio('quien', 'nino', 'Niño', chico)}</div>
+    <p class="ayuda">${anios != null ? `Tiene ${anios} años.` : 'No tiene fecha de nacimiento en su ficha: elige tú.'}</p>
+    <p class="${a.alergias ? 'banda' : 'recordatorio'}">${a.alergias ? `<b>Alergias o medicamentos que le hacen daño:</b> ${esc(a.alergias)}` : 'Sin alergias anotadas. Pregúntale antes de recetar.'}</p>
+    <div id="pesoR" hidden>${entrada('peso', 'Peso de hoy (kg)', '', 'inputmode="decimal" required autocomplete="off"')}</div>
+    <div id="antibR"></div>
+    <div id="diasR"><p class="ayuda">Duración del antibiótico</p><div class="segmento dos">${radio('dias', '5', '5 días', false)}${radio('dias', '7', '7 días', false)}</div></div>
+    <div id="dolorR"></div>
+    <div class="recordatorio" id="verR" role="status"></div>`, {
+    boton: 'Revisar receta',
+    alAbrir: (f) => {
+      const T = () => l.find((t) => t.id === f.elements.plantilla.value), nino = () => f.elements.quien.value === 'nino', lista = (m) => (nino() ? listaNino(m) : !faltaMed(m).length);
+      const falta = (m) => (nino() ? 'sin dosis para niños en la plantilla' : `falta ${faltaMed(m).join(', ')}`);
+      const alerta = (m) => avisosMed(m.nombre, a).map((x) => `<small class="falta">${esc(m.nombre)}: ${esc(x)}</small>`).join('');
+      const pinta = () => {
+        const q = f.elements.quien.value, anti = T().meds.filter((m) => m.grupo === 'antibiotico'), dol = T().meds.filter((m) => m.grupo === 'dolor');
+        $('#pesoR', f).hidden = q !== 'nino';
+        $('#antibR', f).innerHTML = q && anti.length ? `<p class="ayuda">Antibiótico: uno o ninguno</p><div class="opciones-med">${anti.map((m, i) => radio('anti', i, esc(m.nombre) + (lista(m) ? '' : `<small>${falta(m)}</small>`), false, !lista(m))).join('')}${radio('anti', 'no', 'Ninguno', true)}</div>${anti.map(alerta).join('')}` : '';
+        $('#dolorR', f).innerHTML = q && dol.length ? `<p class="ayuda">Para el dolor</p>${dol.map((m, i) => (lista(m) ? marca('dolor' + i, m.nombre, !avisosMed(m.nombre, a).length) : `<p class="ayuda">${esc(m.nombre)}: ${falta(m)}.</p>`) + (nino() && !lista(m) ? '' : alerta(m))).join('')}` : '';
+        ver();
+      };
+      const armar = () => {
+        const n = nino(), peso = cent(f.elements.peso.value) / 100, anti = T().meds.filter((m) => m.grupo === 'antibiotico'), dol = T().meds.filter((m) => m.grupo === 'dolor'), dias = +f.elements.dias.value || 0;
+        const e = f.elements.anti?.value, sel = [...(e && e !== 'no' ? [anti[+e]] : []), ...dol.filter((_, i) => f.elements['dolor' + i]?.checked)];
+        return { sel, dias, peso, n, meds: n && !peso ? [] : sel.map((m) => (n ? medNino(m, peso, dias) : medAdulto(m, dias))) };
+      };
+      const ver = () => {
+        const { sel, meds, n, peso, dias } = armar(), conAnti = sel.some((m) => m.grupo === 'antibiotico');
+        $('#diasR', f).hidden = !conAnti;
+        $('#verR', f).innerHTML = !f.elements.quien.value ? 'Elige adulto o niño.' : n && sel.length && !peso ? 'Escribe el peso para calcular la dosis.' : !sel.length ? 'Saldrán solo las indicaciones.' : meds.map((m, i) => `<b>${esc(m.nombre)}</b><br>${esc(m.posologia)}${m.duracion ? `, ${esc(m.duracion.toLowerCase())}` : ''}${n ? `<br><small>${sel[i].mgkg} mg por kilo al día × ${peso} kg${dosisNino(sel[i], peso).tope ? `, limitado al máximo de ${sel[i].maxDia} mg al día` : ''}</small>` : ''}`).join('<br>') + (conAnti && !dias ? '<br>Elige 5 o 7 días.' : '');
+      };
+      f.addEventListener('change', (e) => (['plantilla', 'quien'].includes(e.target.name) ? pinta() : ver())); f.addEventListener('input', ver);
+      f.addEventListener('submit', (e) => {
+        const parar = (x) => { e.preventDefault(); e.stopImmediatePropagation(); aviso(x); };
+        if (!f.elements.quien.value) return parar('Elige adulto o niño');
+        const r = armar();
+        if (r.n && !(r.peso >= 2 && r.peso <= 150)) return parar('Escribe el peso en kilos, por ejemplo 24.5');
+        if (r.sel.some((m) => m.grupo === 'antibiotico') && !r.dias) return parar('Elige 5 o 7 días');
+        if (!r.n && chico && r.sel.length && !confirm(`${p.nombre} tiene ${anios} años. ¿Usar la dosis de adulto?`)) return parar('Elige «Niño» para calcular por peso');
+        const mal = r.sel.flatMap((m) => avisosMed(m.nombre, a).map((x) => `${m.nombre}: ${x}`));
+        if (mal.length && !confirm(`ATENCIÓN.\n${mal.join('\n')}\n¿Continuar de todos modos?`)) return parar('Revisa el medicamento');
+        const t = T();
+        base = { rapida: true, tipo: r.sel.length ? 'receta' : 'indicaciones', medicamentos: r.meds, indicaciones: r.n ? t.indicacionesNino : t.indicaciones, vence: t.validez ? sumarDias(hoy(), t.validez) : '', peso: r.n ? r.peso : null };
+      }, { capture: true });
+      pinta();
+    },
+  });
+  if (d) await formReceta(p, base);
+}
 async function formReceta(p, base) {
   if (!(p = await registrado(p))) return;
   const c = await centro(), a = p.antecedentes || {};
@@ -1120,7 +1253,7 @@ async function formReceta(p, base) {
     <div id="soloReceta"><p class="ayuda">En Perú solo recetan medicamentos los profesionales autorizados por ley. La farmacia puede pedir la hoja firmada y sellada.</p>
       ${c.especialista && c.colegiatura ? '' : '<p class="recordatorio">Faltan tu nombre o tu colegiatura. Complétalos en Más → Datos del centro para que salgan en la hoja.</p>'}
       <div id="meds"></div><button type="button" class="enlace" id="otroMed">${ic('mas')}Añadir otro medicamento</button>
-      ${entrada('vence', 'Receta válida hasta', '', `type="date" required min="${hoy()}"`)}</div>
+      ${entrada('vence', 'Receta válida hasta', base?.rapida ? base.vence : '', `type="date" required min="${hoy()}"`)}</div>
     ${texto('indicaciones', 'Indicaciones', base?.indicaciones, 'rows="5" placeholder="Cuidados, curaciones, calzado, signos de alarma…" data-nombre="Indicaciones"')}
     ${entrada('control', 'Próximo control', '', 'type="date"')}`, {
     boton: 'Guardar y crear PDF',
@@ -1139,6 +1272,7 @@ async function formReceta(p, base) {
         const receta = f.elements.tipo.value === 'receta';
         const parar = (t) => { e.preventDefault(); e.stopImmediatePropagation(); aviso(t); };
         if (!receta && !f.elements.indicaciones.value.trim()) return parar('Escribe las indicaciones');
+        if (receta && dosAntibioticos(meds)) return parar('Clindamicina o cefalexina, no las dos');
         const raros = noImprimibles([f.elements.indicaciones.value, ...(receta ? meds.flatMap((m) => Object.values(m)) : [])].join(' '));
         if (raros.length) return parar(`Este símbolo no se puede imprimir: ${raros.join(' ')}. Escríbelo con letras.`);
         // coincidencia directa con una alergia anotada; no reemplaza revisar la ficha
@@ -1151,7 +1285,7 @@ async function formReceta(p, base) {
   if (!d) return;
   const receta = d.tipo === 'receta';
   // se guardan también los datos con los que se emitió, para que el PDF no cambie después
-  const r = await db.guardar('recetas', { pacienteId: p.id, fecha: hoy(), tipo: d.tipo, medicamentos: receta ? meds : [], vence: receta ? d.vence : '', indicaciones: d.indicaciones, control: d.control, emisor: { nombre: c.nombre, especialista: c.especialista, colegiatura: c.colegiatura, direccion: c.direccion, telefono: c.telefono }, paciente: { nombre: p.nombre, dni: p.dni, edad: edad(p.nacimiento), alergias: a.alergias || '' } });
+  const r = await db.guardar('recetas', { pacienteId: p.id, fecha: hoy(), tipo: d.tipo, medicamentos: receta ? meds : [], vence: receta ? d.vence : '', indicaciones: d.indicaciones, control: d.control, emisor: { nombre: c.nombre, especialista: c.especialista, colegiatura: c.colegiatura, direccion: c.direccion, telefono: c.telefono }, paciente: { nombre: p.nombre, dni: p.dni, edad: edad(p.nacimiento), ...(base?.rapida && base.peso ? { peso: base.peso } : {}), alergias: a.alergias || '' } });
   aviso('Guardado'); irA();
   entregarReceta(r);
 }
@@ -1162,7 +1296,7 @@ async function pdfReceta(r, conFirma) {
   const datos = hojaMembretada({
     centro: Object.fromEntries(Object.entries(r.emisor).map(([k, v]) => [k, limpio(v)])), logo: await cargarLogo(await logoCentro()), color: COLORES[(await marcaCentro()).color][2], sello: firma ? await cargarLogo(firma) : null, titulo, anulada: !!r.anulada,
     continuacion: `${limpio(p.nombre)}, ${fechaCorta(r.fecha)}`,
-    datos: [[['Paciente', limpio(p.nombre)]], [['DNI', limpio(p.dni)], ['Edad', p.edad != null ? `${p.edad} años` : '']], [['Fecha', fechaCorta(r.fecha)], ['Válida hasta', r.vence && fechaCorta(r.vence)]], [['Alergias', limpio(p.alergias)]], [['Próximo control', r.control && fechaCorta(r.control)]]],
+    datos: [[['Paciente', limpio(p.nombre)]], [['DNI', limpio(p.dni)], ['Edad', [p.edad != null ? `${p.edad} años` : '', p.peso ? `${p.peso} kg` : ''].filter(Boolean).join(', ')]], [['Fecha', fechaCorta(r.fecha)], ['Válida hasta', r.vence && fechaCorta(r.vence)]], [['Alergias', limpio(p.alergias)]], [['Próximo control', r.control && fechaCorta(r.control)]]],
     bloques: [
       ...r.medicamentos.map((m, i) => ({ numero: i + 1, titulo: m.nombre, lineas: [m.presentacion, `Vía: ${m.via.toLowerCase()}`, `Dosis: ${m.posologia}`, `Duración: ${m.duracion}`, m.cantidad && `Cantidad: ${m.cantidad}`] })),
       r.indicaciones && { titulo: 'Indicaciones', lineas: [r.indicaciones] },
@@ -1662,7 +1796,7 @@ async function borrarVenta(ventaId) {
 }
 
 // ---------- más ----------
-const VERSION_APP = '16'; // igual que el número de VERSION en sw.js
+const VERSION_APP = '17'; // igual que el número de VERSION en sw.js
 let eventoInstalar = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); eventoInstalar = e; });
 vistas.mas = async () => {
@@ -1673,6 +1807,7 @@ vistas.mas = async () => {
     <h2 class="titulo-menu">Tu consultorio</h2><nav class="menu">
       ${op('servicios', 'lista', 'Servicios y precios', 'Lo que ofreces, duración y paquetes')}
       ${op('productos', 'caja', 'Productos e inventario', porReponer ? `<span class="alerta rojo">${porReponer} por reponer</span>` : 'Precios, ventas y cuánto queda')}
+      ${op('plantillas', 'lista', 'Recetas rápidas', 'Tus recetas de siempre, para adulto y niño')}
       ${op('consentimientos', 'firma', 'Consentimientos', 'Procedimientos, riesgos y textos')}
       ${op('modelo', 'pie', 'Pie en 3D', 'Para explicarle al paciente')}
       ${op('ia', 'chispa', 'Inteligencia artificial', 'Asistente con Gemini')}</nav>
@@ -2094,7 +2229,7 @@ async function irA() {
   const arg = nombre === 'paciente' ? resto.join('/') : q;
   const misma = irA.ultima === location.hash, turno = (irA.turno = (irA.turno || 0) + 1), html = await vista(arg);
   if (turno !== irA.turno) return; // ya se pidió otra pantalla
-  const seccion = { paciente: 'pacientes', servicios: 'mas', productos: 'mas', producto: 'mas', centro: 'mas', copia: 'mas', seguridad: 'mas', instalar: 'mas', ia: 'mas', consentimientos: 'mas', modelo: 'inicio' }[nombre] || nombre;
+  const seccion = { paciente: 'pacientes', servicios: 'mas', productos: 'mas', producto: 'mas', centro: 'mas', copia: 'mas', seguridad: 'mas', instalar: 'mas', ia: 'mas', plantillas: 'mas', consentimientos: 'mas', modelo: 'inicio' }[nombre] || nombre;
   const pintar = () => {
     const y = misma ? scrollY : 0;
     principal.innerHTML = html; document.body.dataset.vista = nombre;
