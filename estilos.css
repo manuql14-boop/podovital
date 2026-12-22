@@ -398,3 +398,10 @@ ol { padding-left: 20px; } ol li { margin: 6px 0; }
 .escribir textarea { flex: 1; min-width: 0; padding: 14px 16px; border: 2px solid transparent; border-radius: 20px; background: var(--relleno); resize: none; }
 .escribir textarea:focus { outline: none; border-color: var(--tinta); background: #fff; } .escribir .btn { flex: none; }
 .redondo[aria-current] { background: #fff; color: var(--tinta); }
+.turno { margin: 18px 4px 10px; font-size: 1rem; color: var(--gris); letter-spacing: -.01em; } .fila-dia + .turno { margin-top: 0; }
+#libres > .ayuda { margin: 0 0 7px; font-weight: 600; } #libres:not(:empty) { margin-bottom: 16px; }
+.horas { display: grid; grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap: 7px; }
+.hora-libre { min-height: 44px; border: 0; border-radius: 14px; background: var(--marca-claro); color: var(--marca-osc); font-weight: 700; font-variant-numeric: tabular-nums; cursor: pointer; }
+.hora-libre[aria-pressed=true] { background: var(--tinta); color: #fff; }
+.sin-firma { background: var(--rojo-claro); color: var(--rojo); border-radius: 20px; padding: 15px 16px 9px; margin: 0 0 14px; } .sin-firma p { margin: 3px 0 10px; color: var(--tinta); font-size: .95rem; }
+.hoja .cuerpo .sin-firma .btn { background: var(--tinta); color: #fff; }

@@ -90,3 +90,36 @@ export function estadoPaquete(paq, sesionesHechas) {
   const siguiente = quedan > 0 && paq.intervaloDias ? sumarDias(ultima, usadas ? paq.intervaloDias : 0) : null;
   return { usadas, quedan, terminado: quedan === 0, siguiente };
 }
+
+// ----- tipos de producto -----
+// Se deduce del nombre lo que no tiene tipo puesto; gana la palabra que aparece primero («Plantillas de gel» son plantillas)
+const TIPOS = [['Cremas', 'crema|unguento|pomada|balsamo|hidratante'], ['Talcos', 'talco|polvo'], ['Plantillas', 'plantilla|taloner'], ['Separadores y protectores', 'separador|protector|corrector|dedil|ortesis|almohadilla'], ['Aerosoles', 'spray|aerosol|desodorante'], ['Geles', 'gel'], ['Esmaltes', 'esmalte|laca|barniz'], ['Jabones', 'jabon|shampoo|champu'], ['Aceites', 'aceite'], ['Medias', 'media|calcet'], ['Limas y utensilios', 'lima|cortauna|alicate|piedra|escofina'], ['Curación', 'gasa|venda|parche|aposito|esparadrapo|alcohol|antiseptico']];
+export const TIPOS_PRODUCTO = TIPOS.map(([n]) => n);
+export function tipoProducto({ tipo, nombre = '' }) {
+  if (tipo) return tipo;
+  const t = nombre.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const l = TIPOS.map(([n, r]) => [n, t.search(new RegExp(`\\b(${r})`))]).filter(([, i]) => i >= 0).sort((a, b) => a[1] - b[1]);
+  return l[0]?.[0] || 'Otros';
+}
+// [[tipo, productos]] en orden alfabético, con «Otros» al final; respeta el orden de la lista dentro de cada grupo
+export function porTipo(lista) {
+  const g = {};
+  for (const x of lista) (g[tipoProducto(x)] ||= []).push(x);
+  return Object.entries(g).sort(([a], [b]) => (a === 'Otros') - (b === 'Otros') || a.localeCompare(b, 'es'));
+}
+
+// ----- horario de atención -----
+export const minutos = (h) => { const [a, b] = h.split(':').map(Number); return a * 60 + b; };
+const aHora = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+export const seCruzan = (a, b) => minutos(a.hora) < minutos(b.hora) + (b.duracion || 30) && minutos(b.hora) < minutos(a.hora) + (a.duracion || 30);
+// Turnos del centro; uno sin horas significa que no se atiende en ese turno
+export const turnos = (c) => [['Mañana', c.manana1, c.manana2], ['Tarde', c.tarde1, c.tarde2]].filter(([, a, b]) => a && b).map(([nombre, de, a]) => ({ nombre, de, a }));
+export const enHorario = (ts, hora, duracion = 30) => ts.some((t) => minutos(hora) >= minutos(t.de) && minutos(hora) + duracion <= minutos(t.a));
+export function horasLibres(ts, citas, duracion = 30, desde = '00:00', paso = 30) {
+  const ocupadas = citas.filter((c) => c.estado !== 'cancelada'), r = [];
+  for (const t of ts) for (let m = minutos(t.de); m + duracion <= minutos(t.a); m += paso) {
+    const x = { hora: aHora(m), duracion };
+    if (x.hora >= desde && !ocupadas.some((c) => seCruzan(c, x))) r.push(x.hora);
+  }
+  return r;
+}

@@ -1,5 +1,5 @@
 import * as db from './db.js';
-import { riesgoIWGDF, FUENTE_IWGDF, RIESGOS, cent, leerMonto, pendientes, existencias, nivelStock, entero, soles, saldo, hoy, sumarDias, sumarMeses, edad, enlaceWhatsApp, estadoPaquete } from './logica.js';
+import { riesgoIWGDF, FUENTE_IWGDF, RIESGOS, cent, leerMonto, pendientes, existencias, nivelStock, entero, soles, saldo, hoy, sumarDias, sumarMeses, edad, enlaceWhatsApp, estadoPaquete, TIPOS_PRODUCTO, tipoProducto, porTipo, seCruzan, turnos, enHorario, horasLibres } from './logica.js';
 import { HALLAZGOS, hallazgo, dibujar, puntoDelToque } from './podograma.js';
 import { libro } from './excel.js';
 import * as ia from './ia.js';
@@ -99,6 +99,10 @@ const nombreServicio = (id) => servicio(id)?.nombre || '';
 const opcionesServicio = (v, soloPaquetes) => opciones([['', '— Elegir —'], ...servicios.filter((s) => soloPaquetes == null || !!s.sesiones === soloPaquetes).map((s) => [s.id, s.nombre + (s.precio ? ' · ' + soles(s.precio) : '')])], v);
 // Firma y sello del profesional. Vive solo en este celular: nunca se publica con la app.
 const firmaProf = () => db.ajuste('firmaProf');
+async function guardarFirma(archivo) {
+  if (!archivo) return false;
+  try { await db.ajuste('firmaProf', await limpiarFirma(archivo)); aviso('Firma guardada'); return true; } catch (x) { alert(x.message || 'No se pudo leer la imagen.'); return false; }
+}
 async function limpiarFirma(archivo) {
   const bmp = await createImageBitmap(archivo, { imageOrientation: 'from-image' });
   const k = Math.min(1, 1200 / Math.max(bmp.width, bmp.height)), w = Math.round(bmp.width * k), h = Math.round(bmp.height * k);
@@ -119,7 +123,7 @@ async function limpiarFirma(archivo) {
   r.getContext('2d').drawImage(cv, m - x0, m - y0);
   return r.toDataURL('image/png');
 }
-const centro = async () => ({ nombre: 'PodoVital', especialista: '', colegiatura: '', direccion: 'Av. Luzuriaga 571, 2do Piso', telefono: '963 081 988', ...(await db.ajuste('centro')) });
+const centro = async () => ({ nombre: 'PodoVital', especialista: '', colegiatura: '', direccion: 'Av. Luzuriaga 571, 2do Piso', telefono: '963 081 988', manana1: '08:30', manana2: '12:30', tarde1: '15:00', tarde2: '19:30', ...(await db.ajuste('centro')) });
 
 // Cada centro usa su logotipo y su color. [vivo, arco, oscuro para texto, claro de fondo]
 const COLORES = {
@@ -291,12 +295,14 @@ async function recordar(citaId) {
 // ---------- agenda ----------
 let diaAgenda = hoy();
 vistas.agenda = async () => {
-  const [citas, pacientes] = await Promise.all([db.todos('citas'), db.todos('pacientes')]);
+  const [citas, pacientes, c] = await Promise.all([db.todos('citas'), db.todos('pacientes'), centro()]), ts = turnos(c);
   const porId = Object.fromEntries(pacientes.map((p) => [p.id, p]));
   const d = aFecha(diaAgenda);
   const lunes = sumarDias(diaAgenda, -((d.getDay() + 6) % 7));
   const semana = Array.from({ length: 7 }, (_, i) => sumarDias(lunes, i));
   const delDia = citas.filter((x) => x.fecha === diaAgenda).sort((a, b) => a.hora.localeCompare(b.hora));
+  const enTurno = (x, t) => x.hora >= t.de && x.hora < t.a, fuera = delDia.filter((x) => !ts.some((t) => enTurno(x, t)));
+  const grupos = ts.length ? [...ts.map((t) => [`${t.nombre}, ${t.de} a ${t.a}`, delDia.filter((x) => enTurno(x, t))]), ['Fuera de horario', fuera]].filter(([, l]) => l.length) : [['', delDia]];
   return `
     <section class="portada corta"><header class="cabeza-agenda">
       <button class="icono" data-mover="-7" aria-label="Semana anterior">${ic('atras')}</button>
@@ -308,7 +314,7 @@ vistas.agenda = async () => {
       return `<button class="dia ${f === diaAgenda ? 'activo' : ''} ${f === hoy() ? 'hoy' : ''}" data-dia="${f}" aria-label="${fechaLarga(f)}, ${n} cita${n === 1 ? '' : 's'}"><small>${DIAS[aFecha(f).getDay()].slice(0, 3)}</small><b>${aFecha(f).getDate()}</b><i>${'<u></u>'.repeat(Math.min(n, 4))}</i></button>`;
     }).join('')}</div></section>
     <div class="fila-dia"><h2 class="titulo-dia">${diaAgenda === hoy() ? 'Hoy, ' : ''}${fechaLarga(diaAgenda)}</h2>${delDia.length ? `<button class="btn oscuro chico" id="nuevaCita">${ic('mas')}Cita</button>` : ''}</div>
-    ${delDia.length ? delDia.map((x) => tarjetaCita(x, porId[x.pacienteId])).join('') : `<div class="vacio-guia">${ic('cita')}<p>Este día está libre.</p><button class="btn primario" id="nuevaCita">Agendar una cita</button></div>`}`;
+    ${delDia.length ? grupos.map(([n, l]) => `${n ? `<h3 class="turno">${n}</h3>` : ''}${l.map((x) => tarjetaCita(x, porId[x.pacienteId])).join('')}`).join('') : `<div class="vacio-guia">${ic('cita')}<p>Este día está libre.</p><button class="btn primario" id="nuevaCita">Agendar una cita</button></div>`}`;
 };
 vistas.agenda.despues = () => {
   $$('[data-mover]').forEach((b) => (b.onclick = () => { diaAgenda = sumarDias(diaAgenda, +b.dataset.mover); irA(); }));
@@ -321,7 +327,7 @@ vistas.agenda.despues = () => {
 function enlazarCitas() { $$('[data-cita]').forEach((b) => (b.onclick = () => accionesCita(b.dataset.cita))); }
 
 async function formCita(x = {}) {
-  const pacientes = await pacientesOrdenados();
+  const [pacientes, ts] = [await pacientesOrdenados(), turnos(await centro())];
   const fijo = x.pacienteId ? pacientes.find((p) => p.id === x.pacienteId) : null;
   const d = await hoja(x.id ? 'Cambiar cita' : 'Nueva cita', `
     ${fijo ? `<p class="paciente-fijo">${esc(fijo.nombre)}</p>` : `
@@ -331,12 +337,27 @@ async function formCita(x = {}) {
     <div id="pacNuevo" hidden>${entrada('nuevoNombre', 'Nombre y apellido', x.nuevoNombre, 'required autocomplete="off"')}${entrada('nuevoCelular', 'Celular', x.nuevoCelular, 'inputmode="tel" placeholder="Para el recordatorio por WhatsApp"')}
       <p class="ayuda">Basta con esto para reservar. Su ficha se completa cuando llegue.</p></div>`}
     <div class="fila2">${entrada('fecha', 'Fecha', x.fecha || hoy(), 'type="date" required')}${entrada('hora', 'Hora', x.hora || '', 'type="time" required step="300"')}</div>
+    <div id="libres"></div>
     ${campo('Servicio', `<select name="servicioId">${opcionesServicio(x.servicioId)}</select>`)}
     <div class="fila2">${entrada('duracion', 'Duración (min)', x.duracion || '', 'inputmode="numeric"')}${entrada('motivo', 'Motivo / nota', x.motivo)}</div>
   `, {
     alAbrir: (f) => {
       const sel = f.elements.servicioId;
       sel.onchange = () => { const s = servicio(sel.value); if (s && !f.elements.duracion.value) f.elements.duracion.value = s.duracion || ''; };
+      // horas libres del día según el horario, la duración y las demás citas
+      const marcar = () => $$('.hora-libre', f).forEach((b) => b.setAttribute('aria-pressed', b.textContent === f.elements.hora.value));
+      const libres = async () => {
+        const dia = f.elements.fecha.value, dur = +f.elements.duracion.value || servicio(sel.value)?.duracion || 30;
+        if (!dia || !ts.length || dia < hoy()) { $('#libres', f).innerHTML = ''; return; }
+        const citas = (await db.citasDe(dia)).filter((c) => c.id !== x.id);
+        if (dia !== f.elements.fecha.value) return;
+        const ahora = new Date().toTimeString().slice(0, 5), l = horasLibres(ts, citas, dur, dia === hoy() ? ahora : '00:00');
+        $('#libres', f).innerHTML = l.length ? `<p class="ayuda">Horas libres</p><div class="horas">${l.map((h) => `<button type="button" class="hora-libre">${h}</button>`).join('')}</div>` : `<p class="recordatorio">${dia === hoy() ? 'Hoy ya no quedan horas libres.' : 'Este día no tiene horas libres.'}</p>`;
+        $$('.hora-libre', f).forEach((b) => (b.onclick = () => { f.elements.hora.value = b.textContent; marcar(); }));
+        marcar();
+      };
+      f.addEventListener('change', (e) => { if (['fecha', 'servicioId', 'duracion'].includes(e.target.name)) setTimeout(libres); else marcar(); });
+      libres();
       if (!fijo) {
         const ver = () => { const n = f.elements.quien.value === 'nuevo'; $('#buscarPac', f).hidden = n; $('#pacNuevo', f).hidden = !n; };
         $$('[name=quien]', f).forEach((r) => (r.onchange = () => { ver(); f.elements[f.elements.quien.value === 'nuevo' ? 'nuevoNombre' : 'paciente'].focus(); })); ver();
@@ -366,6 +387,7 @@ async function formCita(x = {}) {
   if (x.id && (x.fecha !== d.fecha || x.hora !== d.hora)) cita.avisado = null;
   const choque = (await db.citasDe(cita.fecha)).find((o) => o.id !== cita.id && o.estado !== 'cancelada' && seCruzan(o, cita));
   if (choque && !confirm(`A esa hora ya hay otra cita (${choque.hora}). ¿Guardar igual?`)) return formCita({ ...x, ...datosCita, ...(crear ? { quien: 'nuevo', nuevoNombre: crear.nombre, nuevoCelular: crear.celular } : { pacienteId }) });
+  if (ts.length && !enHorario(ts, cita.hora, cita.duracion) && !confirm(`La cita de las ${cita.hora} (${cita.duracion} min) queda fuera de tu horario: ${ts.map((t) => `${t.de} a ${t.a}`).join(' y ')}. ¿Guardar igual?`)) return formCita({ ...x, ...datosCita, ...(crear ? { quien: 'nuevo', nuevoNombre: crear.nombre, nuevoCelular: crear.celular } : { pacienteId }) });
   if (crear) cita.pacienteId = (await db.guardar('pacientes', crear)).id;
   await db.guardar('citas', cita);
   pedirPersistencia();
@@ -373,8 +395,6 @@ async function formCita(x = {}) {
   aviso('Cita guardada');
   location.hash === '#/agenda' ? irA() : (location.hash = '#/agenda');
 }
-const minutos = (h) => { const [a, b] = h.split(':').map(Number); return a * 60 + b; };
-const seCruzan = (a, b) => minutos(a.hora) < minutos(b.hora) + (b.duracion || 30) && minutos(b.hora) < minutos(a.hora) + (a.duracion || 30);
 
 async function accionesCita(id) {
   const x = await db.uno('citas', id);
@@ -731,7 +751,7 @@ async function formAtencion(p, { cita } = {}) {
   const paqDeCita = sCita?.sesiones ? activos.find((x) => x.q.servicioId === sCita.id) : null;
   const d = await hoja('Nueva atención', `
     ${alertas(p) ? `<div class="mini-alertas">${alertas(p)}</div>` : ''}
-    ${entrada('fecha', 'Fecha', cita?.fecha || hoy(), 'type="date" required')}
+    ${entrada('fecha', 'Fecha', cita && cita.fecha < hoy() ? cita.fecha : hoy(), 'type="date" required')}
     ${activos.length ? campo('¿Es sesión de un paquete?', `<select name="paqueteId"><option value="">No, servicio suelto</option>${activos.map(({ q, e }) => `<option value="${q.id}" ${paqDeCita?.q.id === q.id ? 'selected' : ''}>${esc(q.nombre)} · sesión ${e.usadas + 1} de ${q.sesiones}</option>`).join('')}</select>`) : ''}
     <div id="bloqueServicio">${campo('Servicio', `<select name="servicioId">${opcionesServicio(paqDeCita ? '' : cita?.servicioId)}</select>`)}
       <p class="ayuda" id="notaPaquete" hidden>Es un servicio por paquete: se abrirá el paquete y esta será la sesión 1.</p>
@@ -748,9 +768,9 @@ async function formAtencion(p, { cita } = {}) {
     ${texto('indicaciones', 'Indicaciones al paciente')}
     ${entrada('proximoControl', 'Próximo control', '', 'type="date"')}
     <h3>Cobro</h3>
-    <div class="fila2">${entrada('pago', 'Pagó ahora (S/)', '', 'inputmode="decimal"')}${campo('Medio', `<select name="medio">${opciones(MEDIOS)}</select>`)}</div>
-    <button type="button" class="enlace" id="pagoTodo" hidden></button>
-    <p class="ayuda" id="notaCobro"></p>
+    <div class="segmento dos">${[['todo', 'Pagó todo'], ['parte', 'Una parte'], ['no', 'Aún no paga']].map(([k, n]) => `<label><input type="radio" name="cobro" value="${k}" ${k === 'todo' ? 'checked' : ''}><span>${n}</span></label>`).join('')}</div>
+    <div class="fila2"><div id="montoPago" hidden>${entrada('pago', 'Cuánto pagó (S/)', '', 'inputmode="decimal" required')}</div><div id="medioPago">${campo('Medio', `<select name="medio">${opciones(MEDIOS)}</select>`)}</div></div>
+    <p class="recordatorio" id="notaCobro" role="status"></p>
   `, {
     alAbrir: (f) => {
       const ajustar = () => {
@@ -761,14 +781,17 @@ async function formAtencion(p, { cita } = {}) {
         if (s && !f.elements.precio.dataset.tocado) f.elements.precio.value = s.precio ? (s.precio / 100).toFixed(2) : '';
         if (s?.sesiones && s.intervaloDias && !f.elements.proximoControl.dataset.tocado) f.elements.proximoControl.value = sumarDias(f.elements.fecha.value, s.intervaloDias);
       };
+      // En una sesión de paquete el costo ya está anotado: no hay un «todo» que cobrar
+      const [todo, , no] = $$('[name=cobro]', f);
       const cobro = () => {
-        const enPaq = f.elements.paqueteId?.value, precio = enPaq ? 0 : cent(f.elements.precio.value), pago = cent(f.elements.pago.value);
-        $('#pagoTodo', f).hidden = !precio || pago === precio;
-        $('#pagoTodo', f).textContent = `Pagó todo: ${soles(precio)}`;
-        $('#notaCobro', f).textContent = enPaq ? 'El costo del paquete ya está en Pagos. Anota aquí solo si paga algo hoy.' : !precio ? 'Sin precio: no se añadirá ningún costo en Pagos.' : pago >= precio ? 'Quedará pagado.' : `En Pagos quedarán ${soles(precio - pago)} por cobrar.`;
+        const enPaq = !!f.elements.paqueteId?.value, precio = enPaq ? 0 : cent(f.elements.precio.value);
+        if (enPaq !== todo.disabled) { todo.disabled = enPaq; todo.parentElement.hidden = enPaq; (enPaq ? no : todo).checked = true; }
+        const como = f.elements.cobro.value, pago = como === 'todo' ? precio : como === 'parte' ? cent(f.elements.pago.value) : 0;
+        $('#montoPago', f).hidden = como !== 'parte'; $('#medioPago', f).hidden = como === 'no';
+        const entra = pago ? `Entra en Caja: ${soles(pago)}, ${f.elements.medio.value}.` : 'No entra nada en Caja.';
+        $('#notaCobro', f).textContent = enPaq ? `${entra} El costo del paquete ya está en Pagos.` : !precio && como !== 'parte' ? 'Falta el precio del servicio: así no se anota ningún cobro.' : `${entra}${precio > pago ? ` Quedará debiendo ${soles(precio - pago)}.` : ''}`;
       };
       f.addEventListener('input', cobro); f.addEventListener('change', () => setTimeout(cobro));
-      $('#pagoTodo', f).onclick = () => { f.elements.pago.value = aSoles(cent(f.elements.precio.value)); cobro(); };
       f.elements.precio.oninput = () => (f.elements.precio.dataset.tocado = 1);
       f.elements.proximoControl.oninput = () => (f.elements.proximoControl.dataset.tocado = 1);
       f.elements.servicioId.onchange = ajustar;
@@ -793,11 +816,11 @@ async function formAtencion(p, { cita } = {}) {
   const at = await db.guardar('atenciones', { pacienteId: p.id, fecha: d.fecha, servicioId, paqueteId, sesion, motivo: d.motivo, dolor: d.dolor ?? '', hallazgos: d.hallazgos, valoracion: d.valoracion, procedimiento: d.procedimiento, indicaciones: d.indicaciones, proximoControl: d.proximoControl, citaId: cita?.id });
   const costo = { pacienteId: p.id, fecha: d.fecha, monto: cent(d.precio), concepto: s?.nombre || 'Atención', atencionId: at.id };
   if (!d.paqueteId && costo.monto && !(await esRepetido('cargos', costo))) await db.guardar('cargos', costo);
-  const pago = { pacienteId: p.id, fecha: d.fecha, monto: cent(d.pago), medio: d.medio, concepto: s?.nombre || nombreServicio(servicioId) || 'Atención', atencionId: at.id };
+  const pago = { pacienteId: p.id, fecha: d.fecha, monto: d.cobro === 'todo' ? costo.monto : d.cobro === 'parte' ? cent(d.pago) : 0, medio: d.medio, concepto: s?.nombre || nombreServicio(servicioId) || 'Atención', atencionId: at.id };
   if (pago.monto && !(await esRepetido('pagos', pago))) await db.guardar('pagos', pago);
   if (cita) { cita.estado = 'atendida'; await db.guardar('citas', cita); }
   pedirPersistencia();
-  aviso('Atención guardada');
+  aviso(pago.monto ? `Atención guardada. En Caja: ${soles(pago.monto)}` : 'Atención guardada, sin cobro en Caja');
   location.hash = `#/paciente/${p.id}/atenciones`;
   irA();
 }
@@ -1037,7 +1060,7 @@ async function entregarReceta(r) {
   const url = enlaceWhatsApp(p.celular, msg);
   hoja(`${titulo} en PDF`, `<p>${esc(p.nombre)}${p.celular ? ', ' + esc(p.celular) : ''}</p>
     ${r.anulada ? '<p class="banda">Está anulada: el PDF sale marcado así.</p>' : ''}
-    ${r.anulada ? '' : hayFirma ? marca('conFirma', 'Con mi firma y sello', true) : '<p class="recordatorio">Sale sin firma. Sube la imagen en <a href="#/centro">Más → Datos del centro</a>.</p>'}
+    ${r.anulada ? '' : hayFirma ? marca('conFirma', 'Con mi firma y sello', true) : `<div class="sin-firma"><b>Esta hoja sale sin firma</b><p>En este celular no hay ninguna imagen de tu firma. Súbela una sola vez y saldrá en todos los documentos.</p><label class="btn oscuro ancho">${ic('firma')}Subir mi firma y sello<input type="file" accept="image/*" id="firmaAqui" hidden></label></div>`}
     <button type="button" class="btn wa ancho" id="waReceta">Enviar por WhatsApp</button>
     <p class="ayuda">${puede ? 'Elige WhatsApp, busca el chat del paciente y confirma que sea la persona correcta antes de enviar.' : 'Se descarga el PDF y se abre el chat del paciente: toca el clip y adjunta el archivo de Descargas.'}</p>
     <button type="button" class="btn ancho" id="bajarReceta">Descargar PDF</button>
@@ -1050,7 +1073,7 @@ async function entregarReceta(r) {
         try { archivo = await pdfReceta(r, c.checked); } catch (e) { alert('No se pudo crear el PDF: ' + e.message); f.cerrar(null); }
         b.forEach((x) => (x.disabled = false)); c.disabled = false;
       };
-      $('a[href="#/centro"]', f)?.addEventListener('click', () => f.cerrar(null));
+      $('#firmaAqui', f)?.addEventListener('change', async (e) => { if (await guardarFirma(e.target.files[0])) { f.cerrar(null); entregarReceta(r); } });
       $('#bajarReceta', f).onclick = () => { descargar(archivo, archivo.name); aviso('PDF en Descargas'); };
       $('#waReceta', f).onclick = async () => {
         if (puede) { try { await navigator.share({ files: [archivo], text: msg }); return; } catch (e) { if (e.name === 'AbortError') return; } }
@@ -1322,6 +1345,7 @@ vistas.caja = async (q) => {
   const deudas = pacientes.map((p) => ({ p, s: saldo(cargos.filter((c) => c.pacienteId === p.id), pagos.filter((x) => x.pacienteId === p.id)) })).filter((x) => x.s > 0).sort((a, b) => b.s - a.s);
   const movs = [...ing.map((x) => ({ ...x, tipo: 'ing', nombre: x.pacienteId ? porId[x.pacienteId]?.nombre : 'Cliente sin registrar' })), ...gas.map((x) => ({ ...x, tipo: 'gas' }))].sort((a, b) => b.fecha.localeCompare(a.fecha) || b.creado.localeCompare(a.creado));
   const verDeudas = q === 'deudas';
+  const sinPagar = deudas.flatMap(({ p }) => pendientes(cargos.filter((c) => c.pacienteId === p.id), pagos.filter((x) => x.pacienteId === p.id)).filter(enPeriodo).map((c) => ({ ...c, p })));
   const totalDeuda = deudas.reduce((s, x) => s + x.s, 0), neto = tIng - tGas;
   const dias = Array.from({ length: 7 }, (_, i) => { const d = sumarDias(f, i - 6); return [d, pagos.filter((x) => x.fecha === d).reduce((s, x) => s + x.monto, 0)]; });
   const tope = Math.max(...dias.map(([, v]) => v), 1), grande = verDeudas ? soles(totalDeuda) : (neto < 0 ? '−' : '') + soles(Math.abs(neto));
@@ -1335,6 +1359,7 @@ vistas.caja = async (q) => {
       ${deudas.map(({ p, s }) => `<a class="linea" href="#/paciente/${p.id}/cuenta"><div><b>${esc(p.nombre)}</b><small>${esc(p.celular || '')}</small></div><span class="monto-debe">${soles(s)}</span></a>`).join('') || '<p class="vacio">Nadie debe.</p>'}</section>` : `
     <div class="acciones-rapidas"><button class="btn primario" id="cobrarCaja">Cobrar</button><button class="btn" id="gasto">Gasto</button><button class="btn" id="venderCaja">Vender</button></div>
     ${porMedio.length ? `<div class="medios">${porMedio.map(([m, v]) => `<span><small>${m}</small>${soles(v)}</span>`).join('')}</div>` : ''}
+    ${sinPagar.length ? `<section class="bloque"><header><h2>${periodoCaja === 'hoy' ? 'De hoy, sin cobrar' : 'Del mes, sin cobrar'}</h2></header>${sinPagar.map((c) => `<button class="linea" data-cobrar="${c.p.id}"><div><b>${esc(c.p.nombre)}</b><small>${esc(c.concepto)}, ${fechaCorta(c.fecha)}</small></div><span class="monto-debe">${soles(c.falta)}</span></button>`).join('')}<p class="ayuda">Toca a la persona para registrar su pago.</p></section>` : ''}
     <section class="bloque"><header><h2>Movimientos</h2></header>
       ${movs.map((m) => `<button class="linea mov ${m.tipo === 'ing' ? 'pago' : 'cargo'}" ${m.tipo === 'gas' ? `data-gasto="${m.id}"` : `data-mov="pagos/${m.id}"`}><div><b>${esc(m.tipo === 'ing' ? m.nombre || 'Paciente' : m.concepto)}</b><small>${fechaCorta(m.fecha)} · ${m.medio || ''} ${m.tipo === 'ing' ? '· ' + esc(m.concepto) : '· gasto'}</small></div><span>${m.tipo === 'ing' ? '+' : '−'} ${soles(m.monto)}</span></button>`).join('') || '<p class="vacio">Sin movimientos.</p>'}
     </section>`}`;
@@ -1343,6 +1368,7 @@ vistas.caja.despues = () => {
   $$('[data-per]').forEach((b) => (b.onclick = () => { periodoCaja = b.dataset.per; location.hash = '#/caja'; irA(); }));
   $('#cobrarCaja')?.addEventListener('click', () => cobrar());
   $('#gasto')?.addEventListener('click', () => formGasto());
+  $$('[data-cobrar]').forEach((b) => (b.onclick = () => cobrar(b.dataset.cobrar)));
   $('#venderCaja')?.addEventListener('click', () => vender());
   $$('[data-mov]').forEach((b) => (b.onclick = () => formMovimiento(b.dataset.mov)));
   $$('[data-gasto]').forEach((x) => (x.onclick = async () => formGasto(await db.uno('gastos', x.dataset.gasto))));
@@ -1391,7 +1417,7 @@ vistas.productos = async () => {
   return `${portada('#/mas', 'Más', `Productos`)}
     ${bajos ? `<p class="banda alerta-banda">${bajos === 1 ? 'Hay 1 producto' : `Hay ${bajos} productos`} por reponer.</p>` : ''}
     <div class="acciones-rapidas"><button class="btn primario" id="nuevoProd">${ic('mas')}Añadir producto</button>${l.length ? '<button class="btn" id="venderProd">Vender</button>' : ''}</div>
-    ${l.length ? `<div class="lista">${l.map(lineaProducto).join('')}</div><p class="ayuda">Toca un producto para vender, anotar mercadería o corregir la cantidad.</p>` : `<div class="vacio-guia">${ic('caja')}<p>Añade lo que vendes o usas: cremas, plantillas, separadores. La app descuenta cada venta y te avisa cuando se acaba.</p></div>`}`;
+    ${l.length ? `${porTipo(l).map(([t, g]) => `<h2 class="titulo-menu">${esc(t)}</h2><div class="lista">${g.map(lineaProducto).join('')}</div>`).join('')}<p class="ayuda">Toca un producto para vender, anotar mercadería o corregir la cantidad.</p>` : `<div class="vacio-guia">${ic('caja')}<p>Añade lo que vendes o usas: cremas, plantillas, separadores. La app descuenta cada venta y te avisa cuando se acaba.</p></div>`}`;
 };
 vistas.productos.despues = () => {
   $('#nuevoProd').onclick = () => formProducto({});
@@ -1439,6 +1465,8 @@ async function formProducto(x) {
   const otros = (await inventario()).filter((y) => y.id !== x.id);
   const d = await hoja(x.id ? 'Editar producto' : 'Nuevo producto', `
     ${entrada('nombre', 'Nombre', x.nombre, 'required placeholder="Ej.: Crema para talones 60 g"')}
+    ${entrada('tipo', 'Tipo', x.id ? tipoProducto(x) : '', 'list="tiposProd" placeholder="Cremas, talcos…" autocomplete="off"')}
+    <datalist id="tiposProd">${[...new Set([...otros.map(tipoProducto), ...TIPOS_PRODUCTO])].filter((t) => t !== 'Otros').sort((a, b) => a.localeCompare(b, 'es')).map((t) => `<option value="${esc(t)}">`).join('')}</datalist>
     ${entrada('precio', 'Precio de venta (S/)', aSoles(x.precio), 'inputmode="decimal"')}
     <div class="fila2">${x.id ? '' : cantidad('¿Cuántos tienes?')}${entrada('minimo', 'Avisar cuando queden', x.minimo ?? 2, 'inputmode="numeric" required')}</div>
     ${x.id ? '<button type="button" class="enlace peligro-texto" id="quitarProd">Quitar de la lista</button>' : '<p class="ayuda">Lo que solo usas y no vendes puede ir sin precio.</p>'}`, {
@@ -1447,6 +1475,9 @@ async function formProducto(x) {
         if (otros.some((y) => sinTildes(y.nombre).trim() === sinTildes(f.elements.nombre.value).trim())) return 'Ya tienes un producto con ese nombre';
         if ([f.elements.cantidad, f.elements.minimo].some((c) => c?.value.trim() && entero(c.value) == null)) return 'Las cantidades van en números enteros';
       });
+      // propone el tipo según el nombre hasta que se escriba otro
+      const tp = f.elements.tipo; tp.oninput = () => (tp.dataset.tocado = 1);
+      f.elements.nombre.addEventListener('input', () => { if (!x.id && !tp.dataset.tocado) { const t = tipoProducto({ nombre: f.elements.nombre.value }); tp.value = t === 'Otros' ? '' : t; } });
       $('#quitarProd', f)?.addEventListener('click', async () => {
         if (!confirm(`¿Quitar «${x.nombre}» de la lista? Las ventas ya registradas no cambian.`)) return;
         await db.guardar('productos', { ...(await db.uno('productos', x.id)), oculto: true }); f.cerrar(null); location.hash = '#/productos';
@@ -1454,7 +1485,9 @@ async function formProducto(x) {
     },
   });
   if (!d) return;
-  const p = await db.guardar('productos', { ...(x.id ? await db.uno('productos', x.id) : {}), nombre: d.nombre, precio: cent(d.precio), minimo: entero(d.minimo) });
+  // «talcos» y «Talcos» son el mismo grupo
+  const tipo = d.tipo && ([...otros.map(tipoProducto), ...TIPOS_PRODUCTO].find((t) => sinTildes(t).trim() === sinTildes(d.tipo).trim()) || d.tipo[0].toUpperCase() + d.tipo.slice(1));
+  const p = await db.guardar('productos', { ...(x.id ? await db.uno('productos', x.id) : {}), nombre: d.nombre, tipo: tipo || '', precio: cent(d.precio), minimo: entero(d.minimo) });
   if (!x.id && entero(d.cantidad)) await db.guardar('stock', { productoId: p.id, tipo: 'inicial', cantidad: entero(d.cantidad), fecha: hoy(), nota: '' });
   aviso('Producto guardado'); irA();
 }
@@ -1464,7 +1497,7 @@ async function vender({ productoId, pacienteId } = {}) {
   if (!l.length) { aviso('No hay productos en inventario. Añádelos en Más → Productos'); return; }
   const prod = (f) => l.find((x) => x.id === f.elements.productoId.value);
   const d = await hoja('Vender producto', `
-    ${campo('Producto', `<select name="productoId" required data-nombre="Producto">${opciones([['', '— Elegir —'], ...l.map((x) => [x.id, `${x.nombre} (${textoStock(x).toLowerCase()})`])], productoId)}</select>`)}
+    ${campo('Producto', `<select name="productoId" required data-nombre="Producto"><option value="">— Elegir —</option>${porTipo(l).map(([t, g]) => `<optgroup label="${esc(t)}">${opciones(g.map((x) => [x.id, `${x.nombre} (${textoStock(x).toLowerCase()})`]), productoId)}</optgroup>`).join('')}</select>`)}
     ${campo('Paciente', `<select name="pacienteId">${opciones([['', 'Cliente sin registrar'], ...pacientes.map((p) => [p.id, p.nombre])], pacienteId)}</select>`)}
     <div class="fila2">${cantidad('Cantidad', 1)}${entrada('precio', 'Precio por unidad (S/)', '', 'inputmode="decimal" required')}</div>
     <div class="fila2">${campo('Cobro', '<select name="cobro"><option value="si">Ya pagó</option><option value="no">Queda debiendo</option></select>')}${campo('Medio', `<select name="medio">${opciones(MEDIOS)}</select>`)}</div>
@@ -1502,7 +1535,7 @@ async function borrarVenta(ventaId) {
 }
 
 // ---------- más ----------
-const VERSION_APP = '13'; // igual que el número de VERSION en sw.js
+const VERSION_APP = '14'; // igual que el número de VERSION en sw.js
 let eventoInstalar = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); eventoInstalar = e; });
 vistas.mas = async () => {
@@ -1570,6 +1603,10 @@ vistas.centro = async () => {
   <form id="formCentro" class="bloque">
     ${entrada('nombre', 'Nombre del centro', c.nombre)}${entrada('especialista', 'Especialista', c.especialista, 'placeholder="Nombre del podólogo(a)"')}
     ${entrada('colegiatura', 'Colegiatura', c.colegiatura, 'placeholder="Ej.: CTMP 0000"')}${entrada('direccion', 'Dirección', c.direccion)}${entrada('telefono', 'Teléfono', c.telefono)}
+    <h3>Horario de atención</h3>
+    <div class="fila2">${entrada('manana1', 'Mañana, desde', c.manana1, 'type="time"')}${entrada('manana2', 'hasta', c.manana2, 'type="time"')}</div>
+    <div class="fila2">${entrada('tarde1', 'Tarde, desde', c.tarde1, 'type="time"')}${entrada('tarde2', 'hasta', c.tarde2, 'type="time"')}</div>
+    <p class="ayuda">Se usa para ofrecer las horas libres al agendar. Si no atiendes en un turno, déjalo vacío.</p>
     <button class="btn primario ancho">Guardar</button></form>
   <section class="bloque"><h2>Logotipo y color</h2>
     <div class="vista-logo"><img src="${m.logo || 'logo.png'}" alt="Logotipo del centro"></div>
@@ -1584,14 +1621,15 @@ vistas.centro = async () => {
     <p class="ayuda">Sale en recetas, indicaciones, consentimientos y la historia impresa. Se guarda solo en este celular y en tus copias de seguridad.</p></section>
   <p class="ayuda">Aparecen en los recordatorios, la historia impresa, los consentimientos y las recetas.</p>`;
 };
-vistas.centro.despues = () => { $('#formCentro').onsubmit = async (e) => { e.preventDefault(); await db.ajuste('centro', leer(e.target)); await aplicarMarca(); aviso('Datos guardados'); };
+vistas.centro.despues = () => { $('#formCentro').onsubmit = async (e) => { e.preventDefault(); const d = leer(e.target);
+    if ([[d.manana1, d.manana2], [d.tarde1, d.tarde2]].some(([a, b]) => !a !== !b || (a && a >= b)) || (d.manana2 && d.tarde1 && d.tarde1 < d.manana2)) return aviso('Revisa el horario: cada turno necesita su inicio y su fin, en orden');
+    await db.ajuste('centro', d); await aplicarMarca(); aviso('Datos guardados'); };
   const guardarMarca = async (x) => { await db.ajuste('marca', { ...(await marcaCentro()), ...x }); await aplicarMarca(); colorBarra(); };
   $$('[name=colorMarca]').forEach((r) => (r.onchange = () => guardarMarca({ color: r.value })));
   $('#subirLogo').onchange = async (e) => { const a = e.target.files[0]; if (!a) return; try { await guardarMarca({ logo: await prepararLogo(a) }); aviso('Logotipo guardado'); irA(); } catch (x) { alert(x.message || 'No se pudo leer la imagen.'); } };
   $('#quitarLogo')?.addEventListener('click', async () => { if (confirm('¿Quitar este logotipo y volver al de PodoVital?')) { await guardarMarca({ logo: '' }); irA(); } });
   $('#subirFirma').onchange = async (e) => {
-    const a = e.target.files[0]; if (!a) return;
-    try { await db.ajuste('firmaProf', await limpiarFirma(a)); aviso('Firma guardada'); irA(); } catch (x) { alert(x.message || 'No se pudo leer la imagen.'); }
+    if (await guardarFirma(e.target.files[0])) irA();
   };
   $('#quitarFirma')?.addEventListener('click', async () => { if (confirm('¿Quitar la firma de los documentos?')) { await db.ajuste('firmaProf', ''); irA(); } });
 };
@@ -1620,7 +1658,7 @@ async function crearExcel() {
     { nombre: 'Cargos', filas: [['Fecha', 'Paciente', 'Concepto', 'Monto (S/)'], ...orden(T.cargos).map((c) => [c.fecha, nom[c.pacienteId] || '', c.concepto || '', S(c.monto)])] },
     { nombre: 'Saldos', filas: [['Paciente', 'Cargos (S/)', 'Pagos (S/)', 'Debe (S/)'], ...T.pacientes.map((p) => { const c = T.cargos.filter((x) => x.pacienteId === p.id), g = T.pagos.filter((x) => x.pacienteId === p.id); return [p.nombre, S(c.reduce((s, x) => s + x.monto, 0)), S(g.reduce((s, x) => s + x.monto, 0)), S(saldo(c, g))]; }).filter((f) => f[1] || f[2])] },
     { nombre: 'Paquetes', filas: [['Inicio', 'Paciente', 'Tratamiento', 'Sesiones', 'Hechas', 'Precio (S/)', 'Estado'], ...orden(T.paquetes.map((q) => ({ ...q, fecha: q.inicio }))).map((q) => [q.inicio, nom[q.pacienteId] || '', q.nombre, q.sesiones, T.atenciones.filter((a) => a.paqueteId === q.id).length, S(q.precio || 0), q.estado === 'terminado' ? 'Terminado' : 'En curso'])] },
-    { nombre: 'Productos', filas: [['Producto', 'Precio (S/)', 'Hay', 'Avisar en', 'Estado'], ...T.productos.filter((p) => !p.oculto).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')).map((p) => { const n = hayProd[p.id] || 0; return [p.nombre, S(p.precio || 0), n, p.minimo, { agotado: 'Agotado', poco: 'Por agotarse', bien: 'Bien' }[nivelStock(n, p.minimo)]]; })] },
+    { nombre: 'Productos', filas: [['Tipo', 'Producto', 'Precio (S/)', 'Hay', 'Avisar en', 'Estado'], ...T.productos.filter((p) => !p.oculto).sort((a, b) => tipoProducto(a).localeCompare(tipoProducto(b), 'es') || a.nombre.localeCompare(b.nombre, 'es')).map((p) => { const n = hayProd[p.id] || 0; return [tipoProducto(p), p.nombre, S(p.precio || 0), n, p.minimo, { agotado: 'Agotado', poco: 'Por agotarse', bien: 'Bien' }[nivelStock(n, p.minimo)]]; })] },
     { nombre: 'Inventario', filas: [['Fecha', 'Producto', 'Movimiento', 'Cantidad', 'Paciente', 'Nota'], ...orden(T.stock).map((m) => [m.fecha, prodNom[m.productoId] || '', TIPO_STOCK[m.tipo], m.cantidad, m.pacienteId ? nom[m.pacienteId] || '' : '', m.nota || ''])] },
     { nombre: 'Gastos', filas: [['Fecha', 'Concepto', 'Medio', 'Monto (S/)'], ...orden(T.gastos).map((g) => [g.fecha, g.concepto, g.medio || '', S(g.monto)])] },
   ]);
@@ -1821,10 +1859,10 @@ async function contextoGeneral(alias, pacientes) {
   const c = await centro();
   const mes = f.slice(0, 7);
   const sum = (l) => l.reduce((s, x) => s + x.monto, 0);
-  const l = [`Hoy es ${fechaLarga(f)} (${f}). Centro: ${c.nombre}, ${c.direccion}.`, '\nCITAS (desde hace 7 días hasta 30 días adelante):'];
+  const l = [`Hoy es ${fechaLarga(f)} (${f}). Centro: ${c.nombre}, ${c.direccion}. Horario de atención: ${turnos(c).map((t) => `${t.de} a ${t.a}`).join(' y ') || 'sin definir'}.`, ...[0, 1, 2].map((i) => { const d = sumarDias(f, i); return `Horas libres ${['hoy', 'mañana', 'pasado mañana'][i]} (${DIAS[aFecha(d).getDay()]} ${d}, citas de 30 min): ${horasLibres(turnos(c), citas.filter((x) => x.fecha === d), 30, i ? '00:00' : new Date().toTimeString().slice(0, 5)).join(', ') || 'ninguna'}`; }), '\nCITAS (desde hace 7 días hasta 30 días adelante):'];
   for (const x of citas.filter((x) => x.fecha >= sumarDias(f, -7) && x.fecha <= sumarDias(f, 30)).sort((a, b) => (a.fecha + a.hora).localeCompare(b.fecha + b.hora))) l.push(`${x.fecha} ${DIAS[aFecha(x.fecha).getDay()]} ${x.hora} · ${alias.de(x.pacienteId)} · ${nombreServicio(x.servicioId) || x.motivo || 'consulta'} · ${ESTADOS[x.estado]}${x.avisado ? ' · recordatorio enviado' : ''}`);
   l.push('\nCAJA:', `Cobrado hoy ${soles(sum(pagos.filter((x) => x.fecha === f)))}. Este mes: ingresos ${soles(sum(pagos.filter((x) => x.fecha.startsWith(mes))))} (${MEDIOS.map((m) => `${m} ${soles(sum(pagos.filter((x) => x.fecha.startsWith(mes) && x.medio === m)))}`).join(', ')}), gastos ${soles(sum(gastos.filter((x) => x.fecha.startsWith(mes))))}.`);
-  l.push('\nPRODUCTOS (lo que hay en inventario):', ...(await inventario()).map((x) => `${x.nombre}: ${x.hay}${x.nivel === 'agotado' ? ', agotado' : x.nivel === 'poco' ? ', por agotarse' : ''}, ${soles(x.precio || 0)}`));
+  l.push('\nPRODUCTOS (lo que hay en inventario):', ...(await inventario()).map((x) => `${tipoProducto(x)}, ${x.nombre}: ${x.hay}${x.nivel === 'agotado' ? ', agotado' : x.nivel === 'poco' ? ', por agotarse' : ''}, ${soles(x.precio || 0)}`));
   l.push('\nDEUDAS:');
   for (const p of pacientes) { const s = saldo(cargos.filter((x) => x.pacienteId === p.id), pagos.filter((x) => x.pacienteId === p.id)); if (s > 0) l.push(`${alias.de(p.id)} debe ${soles(s)}`); }
   l.push('\nPACIENTES (alertas, última atención, próximo control, paquetes):');
