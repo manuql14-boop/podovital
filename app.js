@@ -1,5 +1,5 @@
 import * as db from './db.js';
-import { riesgoIWGDF, FUENTE_IWGDF, RIESGOS, cent, leerMonto, pendientes, existencias, nivelStock, entero, soles, saldo, hoy, sumarDias, sumarMeses, edad, enlaceWhatsApp, estadoPaquete, TIPOS_PRODUCTO, tipoProducto, porTipo, seCruzan, turnos, enHorario, horasLibres, costoDe, sinCobro } from './logica.js';
+import { riesgoIWGDF, FUENTE_IWGDF, RIESGOS, cent, leerMonto, pendientes, existencias, nivelStock, entero, soles, saldo, hoy, sumarDias, sumarMeses, edad, enlaceWhatsApp, estadoPaquete, TIPOS_PRODUCTO, tipoProducto, porTipo, seCruzan, turnos, enHorario, horasLibres, costoDe, sinCobro, fechaCobro } from './logica.js';
 import { HALLAZGOS, hallazgo, dibujar, puntoDelToque } from './podograma.js';
 import { libro } from './excel.js';
 import * as ia from './ia.js';
@@ -87,6 +87,12 @@ const SERVICIOS_INICIALES = [
   { nombre: 'Ortonixia (paquete)', duracion: 30, sesiones: 3, intervaloDias: 30 },
 ];
 let servicios = [];
+async function corregirFechasPago() {
+  if (await db.ajuste('fechasPago')) return;
+  for (const p of await db.todos('pagos')) { const f = fechaCobro(p); if (f !== p.fecha) await db.guardar('pagos', { ...p, fecha: f, fechaAntes: p.fecha }); }
+  await db.ajuste('fechasPago', 1);
+}
+const hastaHoy = (f) => (f > hoy() ? hoy() : f);
 async function cargarServicios() {
   servicios = (await db.todos('servicios')).filter((s) => !s.oculto).sort((a, b) => a.orden - b.orden);
   if (!servicios.length && !(await db.ajuste('sembrado'))) {
@@ -770,6 +776,7 @@ const bloqueCobro = (precio = '', como = 'todo') => `<div id="bloquePrecio">${en
     <div class="segmento dos">${[['todo', 'Pagó todo'], ['parte', 'Una parte'], ['no', 'Aún no paga']].map(([k, n]) => `<label><input type="radio" name="cobro" value="${k}" ${k === como ? 'checked' : ''}><span>${n}</span></label>`).join('')}</div>
     <div class="fila2"><div id="montoPago" hidden>${entrada('pago', 'Cuánto pagó (S/)', '', 'inputmode="decimal" required')}</div><div id="medioPago">${campo('Medio', `<select name="medio">${opciones(MEDIOS)}</select>`)}</div></div>
     <p class="recordatorio" id="notaCobro" role="status"></p>`;
+const enCaja = (pago, fecha) => `En Caja: ${soles(pago)}${fecha < hoy() ? `, el ${fechaCorta(fecha)}` : ''}`;
 const pagoDe = (d) => (d.cobro === 'todo' ? cent(d.precio) : d.cobro === 'parte' ? cent(d.pago) : 0);
 function montarCobro(f) {
   // En una sesión de paquete el costo ya está anotado: no hay un «todo» que cobrar
@@ -790,6 +797,7 @@ function montarCobro(f) {
 async function guardarCobro(a, d, concepto) {
   const base = { pacienteId: a.pacienteId, fecha: d.fecha, concepto, atencionId: a.id }, pago = pagoDe(d);
   if (cent(d.precio) && !d.paqueteId && !(await esRepetido('cargos', { ...base, monto: cent(d.precio) }))) await db.guardar('cargos', { ...base, monto: cent(d.precio) });
+  base.fecha = hastaHoy(d.fecha);
   if (!pago || await esRepetido('pagos', { ...base, monto: pago })) return 0;
   await db.guardar('pagos', { ...base, monto: pago, medio: d.medio });
   return pago;
@@ -800,7 +808,7 @@ async function editarAtencion(id) {
   const [cargos, pagos, atenciones] = await Promise.all(['cargos', 'pagos', 'atenciones'].map((t) => db.dePaciente(t, p.id)));
   // Lo anotado antes de la versión 15 no está unido a la atención: solo se toma si ese día hubo una sola
   const sola = atenciones.filter((x) => x.fecha === a.fecha).length === 1, c = a.paqueteId ? cargos.find((x) => x.atencionId === a.id) : cargos.find((x) => x.atencionId === a.id) || (sola ? costoDe(a, cargos) : undefined);
-  const suyos = pagos.filter((x) => !x.ventaId && x.fecha === a.fecha && (x.atencionId === a.id || (sola && !x.atencionId && c && x.concepto === c.concepto)));
+  const suyos = pagos.filter((x) => !x.ventaId && (x.atencionId === a.id || (sola && !x.atencionId && c && x.fecha === a.fecha && x.concepto === c.concepto)));
   const pagado = suyos.reduce((t, x) => t + x.monto, 0), ambiguo = !a.paqueteId && !c && costoDe(a, cargos), cobrarAqui = !a.paqueteId && !c && !ambiguo, ya = cobrarAqui ? await pagadoEn(a) : 0;
   const d = await hoja('Editar atención', `<p class="paciente-fijo">${esc(p.nombre)}</p>
     ${entrada('fecha', 'Fecha', a.fecha, 'type="date" required')}
@@ -819,7 +827,7 @@ async function editarAtencion(id) {
     alAbrir: (f) => {
       if (cobrarAqui) montarCobro(f)();
       const nota = $('#notaEdicion', f);
-      if (nota) { const ver = () => { const n = cent(f.elements.precio.value) - pagado; nota.textContent = `Pagado ese día: ${soles(pagado)}.${n > 0 ? ` Queda por pagar ${soles(n)}.` : n < 0 ? ` Pagó ${soles(-n)} de más.` : ''}`; }; f.addEventListener('input', ver); ver(); }
+      if (nota) { const ver = () => { const n = cent(f.elements.precio.value) - pagado; nota.textContent = `Pagado: ${soles(pagado)}.${n > 0 ? ` Queda por pagar ${soles(n)}.` : n < 0 ? ` Pagó ${soles(-n)} de más.` : ''}`; }; f.addEventListener('input', ver); ver(); }
       alValidar(f, () => {
         const e = f.elements.precio; if (!e || cent(e.value)) return;
         if (c) { e.focus(); return 'Escribe el precio. Para quitar el cobro, bórralo en Pagos'; }
@@ -838,10 +846,10 @@ async function editarAtencion(id) {
   // el costo y lo que pagó ese día siguen a la atención
   const concepto = antes.servicioId !== undefined && nombreServicio(nuevo.servicioId);
   if (c) await db.guardar('cargos', { ...c, atencionId: a.id, fecha: c.fecha === a.fecha ? d.fecha : c.fecha, monto: precio || c.monto, concepto: concepto || c.concepto });
-  for (const x of suyos) await db.guardar('pagos', { ...x, atencionId: a.id, fecha: d.fecha, concepto: concepto && x.concepto === c?.concepto ? concepto : x.concepto });
+  for (const x of suyos) await db.guardar('pagos', { ...x, atencionId: a.id, fecha: x.fecha === a.fecha ? hastaHoy(d.fecha) : x.fecha, concepto: concepto && x.concepto === c?.concepto ? concepto : x.concepto });
   if (a.sesion === 1 && d.fecha !== a.fecha) { const q = await db.uno('paquetes', a.paqueteId); if (q?.inicio === a.fecha) await db.guardar('paquetes', { ...q, inicio: d.fecha }); }
   const pago = cobrarAqui && cent(d.precio) ? await guardarCobro(nuevo, d, nombreServicio(nuevo.servicioId) || 'Atención') : 0;
-  aviso(pago ? `Cambios guardados. En Caja: ${soles(pago)}` : 'Cambios guardados'); irA();
+  aviso(pago ? `Cambios guardados. ${enCaja(pago, d.fecha)}` : 'Cambios guardados'); irA();
 }
 // Cobrar una atención que se guardó sin costo
 async function cobrarAtencion(id) {
@@ -860,7 +868,7 @@ async function cobrarAtencion(id) {
   });
   if (!d) return;
   const pago = await guardarCobro(a, d, s?.nombre || 'Atención');
-  aviso(pago ? `Entró en Caja: ${soles(pago)}` : 'Costo anotado'); irA();
+  aviso(pago ? enCaja(pago, d.fecha) : 'Costo anotado'); irA();
 }
 
 async function formAtencion(p, { cita } = {}) {
@@ -932,7 +940,7 @@ async function formAtencion(p, { cita } = {}) {
   const pago = await guardarCobro(at, d, s?.nombre || nombreServicio(servicioId) || 'Atención');
   if (cita) { cita.estado = 'atendida'; await db.guardar('citas', cita); }
   pedirPersistencia();
-  aviso(pago ? `Atención guardada. En Caja: ${soles(pago)}` : 'Atención guardada, sin cobro en Caja');
+  aviso(pago ? `Atención guardada. ${enCaja(pago, d.fecha)}` : 'Atención guardada, sin cobro en Caja');
   location.hash = `#/paciente/${p.id}/atenciones`;
   irA();
 }
@@ -1017,7 +1025,7 @@ async function formMovimiento(ruta) {
     }),
   });
   if (!d) return;
-  await db.guardar(tabla, { ...m, concepto: d.concepto, monto: cent(d.monto), fecha: d.fecha, ...(esPago ? { medio: d.medio } : {}) });
+  await db.guardar(tabla, { ...m, concepto: d.concepto, monto: cent(d.monto), fecha: esPago ? hastaHoy(d.fecha) : d.fecha, ...(esPago ? { medio: d.medio } : {}) });
   // sin paciente no puede quedar deuda: el costo y el pago van iguales
   if (suelta) for (const c of (await db.todos('cargos')).filter((x) => x.ventaId === m.ventaId)) await db.guardar('cargos', { ...c, concepto: d.concepto, monto: cent(d.monto), fecha: d.fecha });
   aviso('Corregido'); irA();
@@ -1060,7 +1068,7 @@ async function cobrar(pacienteId) {
     },
   });
   if (!d) return;
-  const x = { pacienteId: pacienteId || d.pacienteId, fecha: d.fecha || hoy(), monto: cent(d.monto), medio: d.medio, concepto: d.concepto || 'Pago' };
+  const x = { pacienteId: pacienteId || d.pacienteId, fecha: hastaHoy(d.fecha || hoy()), monto: cent(d.monto), medio: d.medio, concepto: d.concepto || 'Pago' };
   if (await esRepetido('pagos', x)) return;
   await db.guardar('pagos', x);
   aviso('Pago registrado');
@@ -1459,6 +1467,8 @@ vistas.caja = async (q) => {
   const deudas = pacientes.map((p) => ({ p, s: saldo(cargos.filter((c) => c.pacienteId === p.id), pagos.filter((x) => x.pacienteId === p.id)) })).filter((x) => x.s > 0).sort((a, b) => b.s - a.s);
   const movs = [...ing.map((x) => ({ ...x, tipo: 'ing', nombre: x.pacienteId ? porId[x.pacienteId]?.nombre : 'Cliente sin registrar' })), ...gas.map((x) => ({ ...x, tipo: 'gas' }))].sort((a, b) => b.fecha.localeCompare(a.fecha) || b.creado.localeCompare(a.creado));
   const verDeudas = q === 'deudas';
+  const lineaCobro = (m) => `<button class="linea mov pago" data-mov="pagos/${m.id}"><div><b>${esc(m.pacienteId ? porId[m.pacienteId]?.nombre || 'Paciente' : 'Cliente sin registrar')}</b><small>${fechaCorta(m.fecha)} · ${m.medio || ''} · ${esc(m.concepto)}</small></div><span>+ ${soles(m.monto)}</span></button>`;
+  const otrosDias = periodoCaja === 'hoy' ? pagos.filter((x) => x.fecha !== f && x.fecha >= sumarDias(f, -7)).sort((a, b) => b.fecha.localeCompare(a.fecha) || b.creado.localeCompare(a.creado)) : [];
   const sinPagar = deudas.flatMap(({ p }) => pendientes(cargos.filter((c) => c.pacienteId === p.id), pagos.filter((x) => x.pacienteId === p.id)).filter(enPeriodo).map((c) => ({ ...c, p })));
   const totalDeuda = deudas.reduce((s, x) => s + x.s, 0), neto = tIng - tGas;
   const dias = Array.from({ length: 7 }, (_, i) => { const d = sumarDias(f, i - 6); return [d, pagos.filter((x) => x.fecha === d).reduce((s, x) => s + x.monto, 0)]; });
@@ -1475,9 +1485,10 @@ vistas.caja = async (q) => {
     <div class="acciones-rapidas"><button class="btn primario" id="cobrarCaja">Cobrar</button><button class="btn" id="gasto">Gasto</button><button class="btn" id="venderCaja">Vender</button></div>
     ${porMedio.length ? `<div class="medios">${porMedio.map(([m, v]) => `<span><small>${m}</small>${soles(v)}</span>`).join('')}</div>` : ''}
     ${sinPagar.length ? `<section class="bloque"><header><h2>${periodoCaja === 'hoy' ? 'De hoy, sin cobrar' : 'Del mes, sin cobrar'}</h2></header>${sinPagar.map((c) => `<button class="linea" data-cobrar="${c.p.id}"><div><b>${esc(c.p.nombre)}</b><small>${esc(c.concepto)}, ${fechaCorta(c.fecha)}</small></div><span class="monto-debe">${soles(c.falta)}</span></button>`).join('')}<p class="ayuda">Toca a la persona para registrar su pago.</p></section>` : ''}
-    <section class="bloque"><header><h2>Movimientos</h2></header>
-      ${movs.map((m) => `<button class="linea mov ${m.tipo === 'ing' ? 'pago' : 'cargo'}" ${m.tipo === 'gas' ? `data-gasto="${m.id}"` : `data-mov="pagos/${m.id}"`}><div><b>${esc(m.tipo === 'ing' ? m.nombre || 'Paciente' : m.concepto)}</b><small>${fechaCorta(m.fecha)} · ${m.medio || ''} ${m.tipo === 'ing' ? '· ' + esc(m.concepto) : '· gasto'}</small></div><span>${m.tipo === 'ing' ? '+' : '−'} ${soles(m.monto)}</span></button>`).join('') || '<p class="vacio">Sin movimientos.</p>'}
-    </section>`}`;
+    <section class="bloque"><header><h2>${periodoCaja === 'hoy' ? 'Movimientos de hoy' : 'Movimientos del mes'}</h2></header>
+      ${movs.map((m) => `<button class="linea mov ${m.tipo === 'ing' ? 'pago' : 'cargo'}" ${m.tipo === 'gas' ? `data-gasto="${m.id}"` : `data-mov="pagos/${m.id}"`}><div><b>${esc(m.tipo === 'ing' ? m.nombre || 'Paciente' : m.concepto)}</b><small>${fechaCorta(m.fecha)} · ${m.medio || ''} ${m.tipo === 'ing' ? '· ' + esc(m.concepto) : '· gasto'}</small></div><span>${m.tipo === 'ing' ? '+' : '−'} ${soles(m.monto)}</span></button>`).join('') || `<p class="vacio">${periodoCaja === 'hoy' ? 'Hoy no hay movimientos.' : 'Sin movimientos.'}</p>`}
+    </section>
+    ${otrosDias.length ? `<section class="bloque"><header><h2>Cobrado en los últimos 7 días</h2></header>${otrosDias.map(lineaCobro).join('')}<p class="ayuda">No suman en el total de hoy. Si un pago fue hoy, tócalo y cambia su fecha.</p></section>` : ''}`}`;
 };
 vistas.caja.despues = () => {
   $$('[data-per]').forEach((b) => (b.onclick = () => { periodoCaja = b.dataset.per; location.hash = '#/caja'; irA(); }));
@@ -1637,7 +1648,7 @@ async function vender({ productoId, pacienteId } = {}) {
   if (d.pacienteId && await esRepetido('cargos', base)) return;
   await db.guardar('stock', { productoId: x.id, tipo: 'venta', cantidad: -n, fecha: hoy(), pacienteId: d.pacienteId, nota: '', ventaId });
   await db.guardar('cargos', { ...base });
-  if (d.cobro === 'si') await db.guardar('pagos', { ...base, medio: d.medio });
+  if (d.cobro === 'si') await db.guardar('pagos', { ...base, fecha: hastaHoy(base.fecha), medio: d.medio });
   await avisarStock(x.id, 'Venta registrada'); irA();
 }
 // Borra la venta completa y devuelve el producto al inventario
@@ -1651,7 +1662,7 @@ async function borrarVenta(ventaId) {
 }
 
 // ---------- más ----------
-const VERSION_APP = '15'; // igual que el número de VERSION en sw.js
+const VERSION_APP = '16'; // igual que el número de VERSION en sw.js
 let eventoInstalar = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); eventoInstalar = e; });
 vistas.mas = async () => {
@@ -1824,7 +1835,7 @@ vistas.copia.despues = () => {
         if (!confirm('Este celular ya tiene pacientes. Si recuperas la copia, se REEMPLAZA todo lo actual por lo de la copia. ¿Continuar?')) return;
         n = await db.importar(txt, { reemplazar: true });
       }
-      await cargarServicios(); await aplicarMarca();
+      await cargarServicios(); await corregirFechasPago(); await aplicarMarca();
       aviso(`Copia recuperada: ${n} pacientes`);
       location.hash = '#/inicio';
     } catch (err) { alert(err.message); }
@@ -2106,6 +2117,7 @@ window.addEventListener('scroll', () => document.body.classList.toggle('bajo', s
 
 (async function iniciar() {
   await cargarServicios();
+  await corregirFechasPago();
   await aplicarMarca();
   await pedirPin();
   await irA();

@@ -133,3 +133,10 @@ export function horasLibres(ts, citas, duracion = 30, desde = '00:00', paso = 30
 export const costoDe = (a, cargos) => cargos.find((c) => c.atencionId === a.id) || cargos.find((c) => c.pacienteId === a.pacienteId && !c.atencionId && !c.ventaId && c.fecha === a.fecha);
 // Atenciones que quedaron sin cobro anotado. Las sesiones siguientes de un paquete ya están pagadas en él
 export const sinCobro = (atenciones, cargos) => atenciones.filter((a) => !a.sinCosto && !(a.sesion > 1) && !costoDe(a, cargos));
+
+// ----- fecha de los pagos -----
+// Nadie paga en el futuro: un pago con fecha posterior al día en que se anotó entró ese día. Devuelve la fecha correcta.
+export function fechaCobro(p) {
+  const anotado = p.creado ? hoy(new Date(p.creado)) : '';
+  return anotado && p.fecha > anotado ? anotado : p.fecha;
+}
